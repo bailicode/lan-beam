@@ -1,0 +1,81 @@
+package share
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// DefaultPort is the default listening port for LANBeam.
+const DefaultPort = 7000
+
+// Options configures a LANBeam server instance.
+type Options struct {
+	RootDir     string // Shared root directory (defaults to ".")
+	Host        string // Bind address (defaults to "0.0.0.0")
+	Port        int    // Starting port (defaults to 7000; 0 = random)
+	InboxDir    string // Relative subdir for stream uploads (defaults to "received"; "." or "" = root)
+	PIN         string // Optional access PIN
+	ReadOnly    bool   // Disables all writes (messages, uploads, mkdir, delete)
+	AllowDelete bool   // Allows physical deletion of host files/dirs under RootDir
+	Persist     bool   // Persist stream history to <RootDir>/.lanbeam/history.json
+	Title       string // Optional custom page title
+	OpenBrowser bool   // Auto-open browser on start
+	NoQR        bool   // Suppress terminal QR output
+	Debug       bool   // Enable HTTP access logging
+	Version     string // LANBeam version string
+}
+
+// Normalize resolves paths, applies defaults, and validates options.
+func (o *Options) Normalize() error {
+	if strings.TrimSpace(o.RootDir) == "" {
+		o.RootDir = "."
+	}
+	absRoot, err := filepath.Abs(o.RootDir)
+	if err != nil {
+		return fmt.Errorf("resolve root directory: %w", err)
+	}
+	if evalRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = evalRoot
+	}
+	info, err := os.Stat(absRoot)
+	if err != nil {
+		return fmt.Errorf("access root directory %q: %w", o.RootDir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%q is not a directory", o.RootDir)
+	}
+	o.RootDir = absRoot
+
+	if strings.TrimSpace(o.Host) == "" {
+		o.Host = "0.0.0.0"
+	}
+	if o.Port < 0 || o.Port > 65535 {
+		return fmt.Errorf("invalid port %d (must be 0..65535)", o.Port)
+	}
+
+	inbox := strings.TrimSpace(strings.ReplaceAll(o.InboxDir, "\\", "/"))
+	inbox = strings.Trim(inbox, "/")
+	if inbox == "" || inbox == "." {
+		o.InboxDir = ""
+	} else {
+		cleanInbox, err := ValidateRelPath(inbox)
+		if err != nil {
+			return fmt.Errorf("invalid inbox directory %q: %w", o.InboxDir, err)
+		}
+		o.InboxDir = cleanInbox
+	}
+
+	if strings.TrimSpace(o.Title) == "" {
+		o.Title = "百里工具箱-共享"
+	}
+
+	if o.ReadOnly {
+		o.AllowDelete = false
+	}
+	if o.Version == "" {
+		o.Version = "1.0.0"
+	}
+	return nil
+}

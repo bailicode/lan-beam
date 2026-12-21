@@ -1,0 +1,18 @@
+# Binaries & build output
+output/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test & coverage artifacts
+*.test
+*.out
+
+# Local persisted history
+.lanbeam/
+
+# OS metadata
+.DS_Store
+Thumbs.db

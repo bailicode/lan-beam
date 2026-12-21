@@ -1,0 +1,156 @@
+package share
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+const maxMessages = 2000
+
+// Attachment describes a file, image, or folder attached to a stream message.
+type Attachment struct {
+	Name      string `json:"name"`
+	RelPath   string `json:"relPath"`
+	Size      int64  `json:"size"`
+	MimeType  string `json:"mimeType"`
+	IsDir     bool   `json:"isDir"`
+	FileCount int    `json:"fileCount,omitempty"`
+	Kind      string `json:"kind"`
+}
+
+// Message represents a single card in the live transfer stream.
+type Message struct {
+	ID          string       `json:"id"`
+	Type        string       `json:"type"` // "text" | "file" | "folder" | "mixed"
+	Sender      string       `json:"sender"`
+	SenderIP    string       `json:"senderIP"`
+	Text        string       `json:"text,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time    `json:"createdAt"`
+}
+
+// MessageStore manages stream messages in memory with optional atomic disk persistence.
+type MessageStore struct {
+	mu          sync.RWMutex
+	messages    []Message
+	persist     bool
+	historyFile string
+}
+
+// NewMessageStore creates a MessageStore. When persist is true, existing history is loaded.
+func NewMessageStore(rootDir string, persist bool) (*MessageStore, error) {
+	s := &MessageStore{
+		messages:    make([]Message, 0, 64),
+		persist:     persist,
+		historyFile: filepath.Join(rootDir, MetaDirName, "history.json"),
+	}
+	if persist {
+		raw, err := os.ReadFile(s.historyFile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if len(raw) > 0 {
+			var loaded []Message
+			if err := json.Unmarshal(raw, &loaded); err == nil {
+				if len(loaded) > maxMessages {
+					loaded = loaded[len(loaded)-maxMessages:]
+				}
+				s.messages = loaded
+			}
+		}
+	}
+	return s, nil
+}
+
+// Add appends a message, assigns ID and timestamp if missing, and persists if enabled.
+func (s *MessageStore) Add(msg Message) (Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if msg.ID == "" {
+		msg.ID = randomID(8)
+	}
+	if msg.CreatedAt.IsZero() {
+		msg.CreatedAt = time.Now()
+	}
+	s.messages = append(s.messages, msg)
+	if len(s.messages) > maxMessages {
+		s.messages = append([]Message(nil), s.messages[len(s.messages)-maxMessages:]...)
+	}
+	if s.persist {
+		if err := s.saveLocked(); err != nil {
+			return msg, err
+		}
+	}
+	return msg, nil
+}
+
+// List returns a copy of all stored messages.
+func (s *MessageStore) List() []Message {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Message, len(s.messages))
+	copy(out, s.messages)
+	return out
+}
+
+// Delete removes a single message by ID (does not delete files on disk).
+func (s *MessageStore) Delete(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.messages {
+		if s.messages[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	s.messages = append(s.messages[:idx], s.messages[idx+1:]...)
+	if s.persist {
+		_ = s.saveLocked()
+	}
+	return true
+}
+
+// Clear removes all stream messages (does not delete files on disk).
+func (s *MessageStore) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messages = s.messages[:0]
+	if s.persist {
+		return s.saveLocked()
+	}
+	return nil
+}
+
+func (s *MessageStore) saveLocked() error {
+	dir := filepath.Dir(s.historyFile)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.messages, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "history-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, s.historyFile)
+}

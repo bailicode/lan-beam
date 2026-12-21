@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>百里工具箱-共享</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- PIN Auth Overlay -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <img src="logo.svg" alt="百里工具箱-共享" class="auth-logo" />
+      <h1 id="auth-title">百里工具箱-共享</h1>
+      <p class="auth-subtitle">当前局域网分享已开启口令保护，请输入访问口令</p>
+      <form id="auth-form" autocomplete="off">
+        <input id="auth-pin-input" type="password" inputmode="text" placeholder="输入口令 (PIN)" required />
+        <p id="auth-error" class="auth-error hidden"></p>
+        <button type="submit" class="btn btn-primary btn-full">进入工作台</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="app" class="app hidden">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <img src="logo.svg" alt="百里工具箱-共享" class="brand-logo" />
+          <span id="app-title" class="brand-title">百里工具箱-共享</span>
+        </div>
+        <div id="mode-badges" class="badges"></div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="peers-btn" class="pill-btn" title="在线设备">
+          <span id="sse-dot" class="status-dot connecting"></span>
+          <span id="peers-count">0 在线</span>
+        </button>
+
+        <button id="device-btn" class="pill-btn" title="点击修改设备昵称">
+          <span aria-hidden="true">💻</span>
+          <span id="device-name-label">我的设备</span>
+        </button>
+
+        <button id="qr-btn" class="btn btn-sm btn-secondary" title="扫码连接与局域网地址">
+          <span aria-hidden="true">📱</span>
+          <span class="hide-xs">扫码 / 地址</span>
+        </button>
+
+        <button id="theme-btn" class="icon-btn" title="切换浅色 / 深色主题" aria-label="切换主题">🌓</button>
+        <button id="logout-btn" class="icon-btn hidden" title="退出口令登录" aria-label="退出登录">⏏</button>
+      </div>
+    </header>
+
+    <!-- Peers Popover -->
+    <div id="peers-popover" class="popover hidden">
+      <div class="popover-title">当前在线终端</div>
+      <ul id="peers-list" class="peers-list"></ul>
+    </div>
+
+    <!-- Mobile Tab Switcher -->
+    <nav class="mobile-tabs" aria-label="视图切换">
+      <button id="tab-stream" class="mobile-tab active" data-tab="stream">
+        实时收发
+        <span id="stream-badge" class="tab-badge hidden">0</span>
+      </button>
+      <button id="tab-files" class="mobile-tab" data-tab="files">
+        共享目录
+        <span id="files-badge" class="tab-badge hidden">•</span>
+      </button>
+    </nav>
+
+    <!-- Dual Pane Workspace -->
+    <main id="workspace" class="workspace">
+      <!-- Pane 1: Live Stream -->
+      <section id="pane-stream" class="pane active" data-drop-target="stream">
+        <div class="pane-header">
+          <div class="pane-title-wrap">
+            <h2 class="pane-title">实时收发流</h2>
+            <span id="inbox-hint" class="pane-sub"></span>
+          </div>
+          <div class="pane-actions">
+            <button id="clear-stream-btn" class="btn btn-xs btn-ghost" title="仅清空消息卡片，不删除磁盘文件">清空记录</button>
+            <button class="icon-btn expand-btn" data-expand="stream" title="展开 / 还原此栏">⤢</button>
+          </div>
+        </div>
+
+        <div id="stream-drop-mask" class="drop-mask hidden">
+          <div class="drop-mask-inner">松开以发送到实时收发流（支持文件、图片与整个目录）</div>
+        </div>
+
+        <div id="messages-list" class="messages-list">
+          <div id="stream-empty" class="empty-state">
+            <div class="empty-icon" aria-hidden="true">⚡</div>
+            <p class="empty-title">随时随地互传一切</p>
+            <p class="empty-desc">输入文字/代码，按 Ctrl+V 粘贴截图，或直接拖入任意软件、文件与文件夹</p>
+          </div>
+        </div>
+
+        <div id="composer" class="composer">
+          <div class="composer-toolbar">
+            <button id="btn-pick-files" class="tool-btn" title="选择任意文件或软件安装包">📎 文件</button>
+            <button id="btn-pick-images" class="tool-btn" title="选择或拍摄图片">🖼 图片</button>
+            <button id="btn-pick-folder" class="tool-btn" title="选择并上传整个目录">📁 文件夹</button>
+            <span class="composer-hint hide-xs">Ctrl+V 贴截图 · Ctrl+Enter 发送</span>
+          </div>
+          <div class="composer-input-row">
+            <textarea id="msg-input" rows="2" placeholder="输入文字、链接或代码片段..."></textarea>
+            <button id="btn-send" class="btn btn-primary send-btn">发送</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Pane 2: Shared File Explorer -->
+      <section id="pane-files" class="pane" data-drop-target="dir">
+        <div class="pane-header">
+          <div class="pane-title-wrap">
+            <h2 class="pane-title">共享目录</h2>
+            <span id="dir-stats" class="pane-sub">0 个项目</span>
+          </div>
+          <div class="pane-actions">
+            <button id="btn-refresh-files" class="icon-btn" title="刷新目录">↻</button>
+            <button class="icon-btn expand-btn" data-expand="files" title="展开 / 还原此栏">⤢</button>
+          </div>
+        </div>
+
+        <div id="files-drop-mask" class="drop-mask hidden">
+          <div class="drop-mask-inner">松开以上传到当前浏览目录</div>
+        </div>
+
+        <div class="files-controls">
+          <nav id="breadcrumbs" class="breadcrumbs" aria-label="目录路径"></nav>
+          <div class="files-filter-row">
+            <input id="file-search" type="search" class="search-input" placeholder="筛选当前目录..." />
+            <select id="file-sort" class="sort-select" aria-label="排序方式">
+              <option value="name:asc">名称 ↑</option>
+              <option value="name:desc">名称 ↓</option>
+              <option value="size:desc">大小 ↓</option>
+              <option value="size:asc">大小 ↑</option>
+              <option value="time:desc">时间 ↓</option>
+              <option value="time:asc">时间 ↑</option>
+            </select>
+          </div>
+          <div class="files-toolbar">
+            <button id="btn-dir-upload-file" class="btn btn-xs btn-secondary">上传文件</button>
+            <button id="btn-dir-upload-folder" class="btn btn-xs btn-secondary">上传目录</button>
+            <button id="btn-dir-mkdir" class="btn btn-xs btn-secondary">新建文件夹</button>
+            <button id="btn-dir-zip" class="btn btn-xs btn-secondary">打包此目录 (.zip)</button>
+          </div>
+          <div id="batch-bar" class="batch-bar hidden">
+            <span id="batch-count">已选 0 项</span>
+            <div class="batch-actions">
+              <button id="btn-batch-zip" class="btn btn-xs btn-primary">打包下载 (.zip)</button>
+              <button id="btn-batch-delete" class="btn btn-xs btn-danger hidden">删除已选</button>
+              <button id="btn-batch-clear" class="btn btn-xs btn-ghost">取消选择</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="files-table-wrap">
+          <div class="files-list-header">
+            <label class="chk-wrap"><input id="chk-select-all" type="checkbox" aria-label="全选" /></label>
+            <span class="col-name">名称</span>
+            <span class="col-size hide-xs">大小</span>
+            <span class="col-time hide-sm">修改时间</span>
+            <span class="col-actions">操作</span>
+          </div>
+          <div id="files-list" class="files-list"></div>
+          <div id="files-empty" class="empty-state hidden">
+            <div class="empty-icon" aria-hidden="true">📂</div>
+            <p class="empty-title">当前目录为空</p>
+            <p class="empty-desc">可将文件或整个文件夹拖入此处上传</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Hidden File Inputs -->
+  <input id="input-stream-files" type="file" multiple class="hidden" />
+  <input id="input-stream-images" type="file" accept="image/*" multiple class="hidden" />
+  <input id="input-stream-folder" type="file" webkitdirectory directory multiple class="hidden" />
+  <input id="input-dir-files" type="file" multiple class="hidden" />
+  <input id="input-dir-folder" type="file" webkitdirectory directory multiple class="hidden" />
+
+  <!-- Floating Upload Queue -->
+  <div id="transfer-panel" class="transfer-panel hidden">
+    <div id="transfer-header" class="transfer-header">
+      <span id="transfer-summary">传输队列</span>
+      <div class="transfer-header-actions">
+        <button id="transfer-clear-done" class="btn btn-xs btn-ghost">清除已完成</button>
+        <button id="transfer-toggle" class="icon-btn" title="折叠 / 展开">−</button>
+      </div>
+    </div>
+    <div id="transfer-list" class="transfer-list"></div>
+  </div>
+
+  <!-- QR & LAN Addresses Modal -->
+  <div id="qr-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+    <div class="modal-backdrop" data-close-modal="qr-modal"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="qr-modal-title">扫码连接 / 局域网地址</h3>
+        <button class="icon-btn" data-close-modal="qr-modal" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body qr-body">
+        <div id="qr-svg-wrap" class="qr-svg-wrap"></div>
+        <select id="qr-url-select" class="select-full"></select>
+        <div class="url-copy-row">
+          <input id="qr-url-input" type="text" readonly />
+          <button id="btn-copy-url" class="btn btn-primary btn-sm">复制</button>
+        </div>
+        <div class="curl-box">
+          <div class="curl-label">命令行快速直传 (curl)</div>
+          <div class="curl-cmd-row">
+            <code id="curl-upload-cmd"></code>
+            <button id="btn-copy-curl-upload" class="btn btn-xs btn-secondary">复制</button>
+          </div>
+          <div class="curl-cmd-row">
+            <code id="curl-msg-cmd"></code>
+            <button id="btn-copy-curl-msg" class="btn btn-xs btn-secondary">复制</button>
+          </div>
+        </div>
+        <div id="qr-fw-alert" class="fw-alert hidden"></div>
+        <details class="lan-help">
+          <summary>其他设备打不开？点此排查</summary>
+          <ol class="lan-help-list">
+            <li>确认对方设备与本机连接在同一局域网/路由器，且未开启「AP 隔离 / 访客 Wi-Fi」。</li>
+            <li>Windows 防火墙默认拦截入站：可在宿主机运行 <code>lanbeam --allow-firewall</code> 弹窗一键放行。</li>
+            <li>若设备开启了代理/VPN（如 Clash / Mihomo），请开启「绕过局域网」并访问上方推荐的物理网卡地址。</li>
+          </ol>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- Preview Modal (Image Lightbox / Text / Video / Audio) -->
+  <div id="preview-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="preview-modal"></div>
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div class="preview-title-wrap">
+          <h3 id="preview-title" class="truncate">预览</h3>
+          <span id="preview-meta" class="preview-meta"></span>
+        </div>
+        <div class="modal-header-actions">
+          <button id="preview-prev-btn" class="btn btn-xs btn-secondary hidden">← 上一张</button>
+          <button id="preview-next-btn" class="btn btn-xs btn-secondary hidden">下一张 →</button>
+          <button id="preview-copy-btn" class="btn btn-xs btn-secondary hidden">复制全文</button>
+          <a id="preview-download-btn" class="btn btn-xs btn-primary" download>下载</a>
+          <button class="icon-btn" data-close-modal="preview-modal" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div id="preview-body" class="modal-body preview-body"></div>
+    </div>
+  </div>
+
+  <!-- Generic Prompt / Confirm Modal -->
+  <div id="dialog-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="dialog-modal"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="dialog-title">确认</h3>
+        <button class="icon-btn" data-close-modal="dialog-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="dialog-form" class="modal-body">
+        <p id="dialog-message" class="dialog-message"></p>
+        <input id="dialog-input" type="text" class="hidden" />
+        <div class="dialog-footer">
+          <button type="button" class="btn btn-secondary btn-sm" data-close-modal="dialog-modal">取消</button>
+          <button id="dialog-confirm-btn" type="submit" class="btn btn-primary btn-sm">确定</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

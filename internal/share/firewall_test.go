@@ -1,0 +1,202 @@
+package share
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"strings"
+	"testing"
+	"unicode/utf16"
+)
+
+func TestAnalyzeWindowsFirewallSilentBlock(t *testing.T) {
+	profileOut := `
+Public Profile Settings: 
+----------------------------------------------------------------------
+State                                 ON
+Firewall Policy                       BlockInbound,AllowOutbound
+InboundUserNotification               Disable
+`
+	rulesOut := `
+Rule Name:                            Other App
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Public
+Protocol:                             TCP
+LocalPort:                            9999
+Program:                              C:\Other\app.exe
+Action:                               Allow
+`
+	exe := `G:\AIDevlop\agent-vibercoding\saber\output\saber.exe`
+	rep := AnalyzeWindowsFirewall(profileOut, rulesOut, exe, 7000)
+	if !rep.Blocked {
+		t.Fatalf("expected Blocked=true, got %+v", rep)
+	}
+	if !rep.SilentDrop {
+		t.Fatalf("expected SilentDrop=true, got %+v", rep)
+	}
+	if rep.ExplicitBlock {
+		t.Fatalf("expected ExplicitBlock=false, got %+v", rep)
+	}
+	if len(rep.FixCommands) < 2 || !strings.Contains(rep.FixCommands[0], exe) {
+		t.Fatalf("unexpected FixCommands: %+v", rep.FixCommands)
+	}
+}
+
+func TestAnalyzeWindowsFirewallExplicitBlockOverridesAllow(t *testing.T) {
+	profileOut := `
+Public Profile Settings:
+State                                 ON
+Firewall Policy                       BlockInbound,AllowOutbound
+InboundUserNotification               Enable
+`
+	exe := `D:\local\bin\saber.exe`
+	rulesOut := `
+Rule Name:                            saber
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Public
+Protocol:                             TCP
+LocalPort:                            Any
+Program:                              D:\local\bin\saber.exe
+Action:                               Block
+
+Rule Name:                            Saber Port 7000
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Public
+Protocol:                             TCP
+LocalPort:                            7000
+Program:                              Any
+Action:                               Allow
+`
+	rep := AnalyzeWindowsFirewall(profileOut, rulesOut, exe, 7000)
+	if !rep.Blocked || !rep.ExplicitBlock {
+		t.Fatalf("expected Blocked=true ExplicitBlock=true, got %+v", rep)
+	}
+	if len(rep.FixCommands) < 2 || !strings.Contains(rep.FixCommands[0], "delete rule") {
+		t.Fatalf("expected delete rule fix command, got %+v", rep.FixCommands)
+	}
+}
+
+func TestAnalyzeWindowsFirewallAllowedAndOff(t *testing.T) {
+	profileOn := `
+Private Profile Settings:
+State                                 ON
+Firewall Policy                       BlockInbound,AllowOutbound
+`
+	exe := `G:\saber\output\saber.exe`
+
+	// Allowed by program path
+	rulesProgAllow := `
+Rule Name:                            Saber Share
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Domain,Private,Public
+Protocol:                             TCP
+LocalPort:                            Any
+Program:                              g:\saber\output\saber.exe
+Action:                               Allow
+`
+	if rep := AnalyzeWindowsFirewall(profileOn, rulesProgAllow, exe, 7000); rep.Blocked {
+		t.Fatalf("expected Blocked=false when program allowed, got %+v", rep)
+	}
+
+	// Allowed by port range
+	rulesPortAllow := `
+Rule Name:                            Dev Range
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Private
+Protocol:                             TCP
+LocalPort:                            6990-7010
+Program:                              Any
+Action:                               Allow
+`
+	if rep := AnalyzeWindowsFirewall(profileOn, rulesPortAllow, exe, 7000); rep.Blocked {
+		t.Fatalf("expected Blocked=false when port range allowed, got %+v", rep)
+	}
+
+	// Firewall OFF
+	profileOff := `
+Public Profile Settings:
+State                                 OFF
+Firewall Policy                       BlockInbound,AllowOutbound
+`
+	if rep := AnalyzeWindowsFirewall(profileOff, "", exe, 7000); rep.Blocked {
+		t.Fatalf("expected Blocked=false when firewall is OFF, got %+v", rep)
+	}
+}
+
+func TestAnalyzeWindowsFirewallLocalizedChinese(t *testing.T) {
+	profileZH := `
+公用配置文件 设置:
+状态                                  启用
+防火墙策略                            阻止入站,允许出站
+入站用户通知                          禁用
+`
+	rep := AnalyzeWindowsFirewall(profileZH, "", `G:\saber.exe`, 7000)
+	if !rep.Blocked || !rep.SilentDrop || rep.Profile != "Public" {
+		t.Fatalf("localized Chinese parse failed: %+v", rep)
+	}
+}
+
+func TestBuildWindowsFirewallFixScriptAndUTF16LE(t *testing.T) {
+	exe := `C:\Users\O'Connor\中文目录\saber.exe`
+	script := BuildWindowsFirewallFixScript(exe, "saber'old")
+	if !strings.Contains(script, `'C:\Users\O''Connor\中文目录\saber.exe'`) {
+		t.Fatalf("expected single-quote escaped path in script: %s", script)
+	}
+	if !strings.Contains(script, `delete rule name='saber''old'`) {
+		t.Fatalf("expected escaped block rule delete in script: %s", script)
+	}
+	if !strings.Contains(script, `name='LANBeam'`) || !strings.Contains(script, `profile=any`) {
+		t.Fatalf("expected LANBeam profile=any allow rule in script: %s", script)
+	}
+
+	encoded := EncodePowerShellUTF16LE(script)
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatalf("base64 decode failed: %v", err)
+	}
+	if len(raw)%2 != 0 {
+		t.Fatalf("UTF-16LE byte length must be even, got %d", len(raw))
+	}
+	u16 := make([]uint16, len(raw)/2)
+	for i := range u16 {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2:])
+	}
+	decoded := string(utf16.Decode(u16))
+	if decoded != script {
+		t.Fatalf("UTF-16LE round-trip mismatch")
+	}
+}
+
+func TestAnalyzeLinuxFirewall(t *testing.T) {
+	ufwActive := `Status: active
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW       Anywhere
+`
+	if rep := AnalyzeLinuxFirewall(ufwActive, "", "", 7000); !rep.Blocked || rep.Profile != "ufw" {
+		t.Fatalf("expected ufw blocked=true, got %+v", rep)
+	}
+	ufwAllowed := ufwActive + "7000/tcp                   ALLOW       Anywhere\n"
+	if rep := AnalyzeLinuxFirewall(ufwAllowed, "", "", 7000); rep.Blocked {
+		t.Fatalf("expected ufw blocked=false when 7000/tcp allowed, got %+v", rep)
+	}
+
+	if rep := AnalyzeLinuxFirewall("", "running\n", "22/tcp 80/tcp\n", 7000); !rep.Blocked || rep.Profile != "firewalld" {
+		t.Fatalf("expected firewalld blocked=true, got %+v", rep)
+	}
+	if rep := AnalyzeLinuxFirewall("", "running\n", "7000-7010/tcp\n", 7000); rep.Blocked {
+		t.Fatalf("expected firewalld blocked=false for range, got %+v", rep)
+	}
+	if rep := AnalyzeLinuxFirewall("Status: inactive", "not running", "", 7000); rep.Blocked {
+		t.Fatalf("expected inactive linux firewalls blocked=false, got %+v", rep)
+	}
+}

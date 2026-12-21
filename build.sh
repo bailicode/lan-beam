@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+APP_NAME="lanbeam"
+OUT_DIR="output"
+
+if ! command -v go >/dev/null 2>&1; then
+  echo "[错误] 未检测到 Go 环境，请先安装 Go 1.22+ 并加入 PATH。" >&2
+  echo "下载地址: https://go.dev/dl/" >&2
+  exit 1
+fi
+
+print_size() {
+  local file="$1"
+  local size
+  if size=$(stat -c%s "$file" 2>/dev/null); then
+    :
+  elif size=$(stat -f%z "$file" 2>/dev/null); then
+    :
+  else
+    size="?"
+  fi
+  echo "     OK (${size} bytes) : ${file}"
+}
+
+do_build() {
+  mkdir -p "$OUT_DIR"
+  local ext=""
+  local host_os
+  host_os="$(go env GOOS)"
+  if [[ "$host_os" == "windows" ]]; then
+    ext=".exe"
+  fi
+  local target="${OUT_DIR}/${APP_NAME}${ext}"
+  echo "[构建] 正在编译当前平台二进制 (${host_os}/$(go env GOARCH))..."
+  CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$target" .
+  print_size "$target"
+}
+
+cross_build() {
+  local os="$1"
+  local arch="$2"
+  local target="$3"
+  mkdir -p "$(dirname "$target")"
+  echo "  -> ${os}/${arch} : ${target}"
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$target" .
+  print_size "$target"
+}
+
+do_all() {
+  echo "[构建] 正在交叉编译全平台二进制 (6 个目标)..."
+  cross_build windows amd64 "${OUT_DIR}/windows-amd64/${APP_NAME}.exe"
+  cross_build windows arm64 "${OUT_DIR}/windows-arm64/${APP_NAME}.exe"
+  cross_build linux amd64 "${OUT_DIR}/linux-amd64/${APP_NAME}"
+  cross_build linux arm64 "${OUT_DIR}/linux-arm64/${APP_NAME}"
+  cross_build darwin amd64 "${OUT_DIR}/darwin-amd64/${APP_NAME}"
+  cross_build darwin arm64 "${OUT_DIR}/darwin-arm64/${APP_NAME}"
+  echo "[完成] 全部二进制已输出至 ${OUT_DIR}/ 目录。"
+}
+
+do_dev() {
+  if [[ $# -eq 0 ]]; then
+    echo "[开发] 启动 LANBeam (默认当前目录)..."
+    go run .
+  else
+    echo "[开发] 运行: go run . $*"
+    go run . "$@"
+  fi
+}
+
+do_test() {
+  echo "[测试] 运行全仓测试..."
+  go test -v -race ./...
+}
+
+do_fmt() {
+  echo "[格式] 运行 gofmt ..."
+  gofmt -w .
+}
+
+do_clean() {
+  if [[ -d "$OUT_DIR" ]]; then
+    echo "[清理] 删除 ${OUT_DIR}/ ..."
+    rm -rf "$OUT_DIR"
+  fi
+  echo "[完成] 清理结束。"
+}
+
+show_help() {
+  cat <<EOF
+用法: ./build.sh [命令] [附加参数]
+  无参数    交互菜单（非交互终端默认执行 build）
+  build     编译当前平台二进制 (${OUT_DIR}/${APP_NAME})
+  all       交叉编译 Win/Mac/Linux (amd64+arm64)
+  dev [...] 启动本地开发 (默认: go run .)
+  test      运行全部单元测试（含 -race）
+  fmt       格式化代码 (gofmt -w .)
+  clean     清理 ${OUT_DIR}/ 目录
+EOF
+}
+
+if [[ $# -eq 0 ]]; then
+  if [[ -t 0 ]]; then
+    echo "====================================================="
+    echo "  LANBeam 跨平台开发与构建脚本 ($(uname -s))"
+    echo "====================================================="
+    echo "  [1] 编译当前平台二进制 (${OUT_DIR}/${APP_NAME}) [默认回车]"
+    echo "  [2] 交叉编译全平台二进制 (Win / Mac / Linux amd64+arm64)"
+    echo "  [3] 启动本地开发服务 (go run .)"
+    echo "  [4] 运行全部自动化测试 (go test -v -race ./...)"
+    echo "  [5] 格式化代码 (gofmt -w .)"
+    echo "  [6] 清理构建产物 (${OUT_DIR}/)"
+    echo "  [0] 退出"
+    echo "====================================================="
+    read -r -p "请选择操作 [1]: " choice
+    choice="${choice:-1}"
+    case "$choice" in
+      1) do_build ;;
+      2) do_all ;;
+      3) do_dev ;;
+      4) do_test ;;
+      5) do_fmt ;;
+      6) do_clean ;;
+      0) exit 0 ;;
+      *) echo "[提示] 无效选择: $choice" >&2; exit 1 ;;
+    esac
+  else
+    do_build
+  fi
+  exit 0
+fi
+
+action="$1"
+shift
+case "$action" in
+  build) do_build ;;
+  all) do_all ;;
+  dev) do_dev "$@" ;;
+  test) do_test ;;
+  fmt) do_fmt ;;
+  clean) do_clean ;;
+  help|-h|--help) show_help ;;
+  *)
+    echo "[错误] 未知命令: $action" >&2
+    show_help >&2
+    exit 1
+    ;;
+esac
