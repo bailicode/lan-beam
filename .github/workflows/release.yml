@@ -232,6 +232,7 @@ jobs:
             --version "$VERSION" \
             --tag "$TAG" \
             --repo "$REPO" \
+            --intro packaging/release-intro.md \
             --out-body release-notes.md \
             --out-sums dist/SHA256SUMS.txt
       - name: Publish GitHub Release

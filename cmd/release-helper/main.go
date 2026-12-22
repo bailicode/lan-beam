@@ -56,13 +56,15 @@ English Guide:
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: release-helper <icns|portable|notes|winver> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: release-helper <icns|syso|portable|notes|winver> [flags]")
 		os.Exit(1)
 	}
 	var err error
 	switch os.Args[1] {
 	case "icns":
 		err = cmdICNS(os.Args[2:])
+	case "syso":
+		err = cmdSyso(os.Args[2:])
 	case "portable":
 		err = cmdPortable(os.Args[2:])
 	case "notes":
@@ -70,7 +72,7 @@ func main() {
 	case "winver":
 		err = cmdWinVer(os.Args[2:])
 	default:
-		err = fmt.Errorf("unknown subcommand %q (expected icns, portable, notes, or winver)", os.Args[1])
+		err = fmt.Errorf("unknown subcommand %q (expected icns, syso, portable, notes, or winver)", os.Args[1])
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "release-helper %s error: %v\n", os.Args[1], err)
@@ -363,6 +365,221 @@ func encodePNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// --- syso ---
+
+func cmdSyso(args []string) error {
+	fs := flag.NewFlagSet("syso", flag.ContinueOnError)
+	icoPath := fs.String("ico", filepath.Join("internal", "desktop", "assets", "lanbeam.ico"), "Input multi-size .ico file")
+	arch := fs.String("arch", "all", "Target Windows arch: amd64, x64, arm64, or all")
+	outDir := fs.String("out-dir", ".", "Output directory for resource_windows_<arch>.syso")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	icoData, err := os.ReadFile(*icoPath)
+	if err != nil {
+		return err
+	}
+	var arches []string
+	switch strings.ToLower(strings.TrimSpace(*arch)) {
+	case "all":
+		arches = []string{"amd64", "arm64"}
+	case "amd64", "x64":
+		arches = []string{"amd64"}
+	case "arm64":
+		arches = []string{"arm64"}
+	default:
+		return fmt.Errorf("invalid --arch %q (expected amd64, x64, arm64, or all)", *arch)
+	}
+	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+		return err
+	}
+	for _, goarch := range arches {
+		data, err := buildWindowsSysoFromICO(icoData, goarch)
+		if err != nil {
+			return fmt.Errorf("build syso for %s: %w", goarch, err)
+		}
+		outPath := filepath.Join(*outDir, fmt.Sprintf("resource_windows_%s.syso", goarch))
+		if err := os.WriteFile(outPath, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildWindowsSysoFromICO(ico []byte, goarch string) ([]byte, error) {
+	if len(ico) < 6 || binary.LittleEndian.Uint16(ico[2:4]) != 1 {
+		return nil, errors.New("invalid ICO header")
+	}
+	count := int(binary.LittleEndian.Uint16(ico[4:6]))
+	if count <= 0 || len(ico) < 6+16*count {
+		return nil, errors.New("invalid ICO directory entries")
+	}
+
+	var machine, relocType uint16
+	switch strings.ToLower(strings.TrimSpace(goarch)) {
+	case "amd64", "x64":
+		machine = 0x8664
+		relocType = 0x0003 // IMAGE_REL_AMD64_ADDR32NB
+	case "arm64":
+		machine = 0xAA64
+		relocType = 0x0002 // IMAGE_REL_ARM64_ADDR32NB
+	default:
+		return nil, fmt.Errorf("unsupported goarch %q", goarch)
+	}
+
+	type icoFrame struct {
+		dirPrefix []byte
+		data      []byte
+	}
+	frames := make([]icoFrame, 0, count)
+	for i := 0; i < count; i++ {
+		off := 6 + 16*i
+		size := int(binary.LittleEndian.Uint32(ico[off+8 : off+12]))
+		offset := int(binary.LittleEndian.Uint32(ico[off+12 : off+16]))
+		if size <= 0 || offset < 0 || offset+size > len(ico) {
+			return nil, fmt.Errorf("ICO entry %d out of bounds", i)
+		}
+		frames = append(frames, icoFrame{
+			dirPrefix: ico[off : off+12],
+			data:      ico[offset : offset+size],
+		})
+	}
+
+	// Build RT_GROUP_ICON payload referencing resource IDs 1..count.
+	var grp bytes.Buffer
+	grp.Write(ico[0:6])
+	for i, f := range frames {
+		grp.Write(f.dirPrefix)
+		_ = binary.Write(&grp, binary.LittleEndian, uint16(i+1))
+	}
+
+	payloads := make([][]byte, 0, count+1)
+	for _, f := range frames {
+		payloads = append(payloads, f.data)
+	}
+	payloads = append(payloads, grp.Bytes())
+
+	// Layout .rsrc section (offsets relative to .rsrc start):
+	//   rootDir (32) -> iconDir (16 + 8*count) -> grpDir (24) -> langDirs (24*(count+1))
+	//   -> dataEntries (16*(count+1)) -> 4-byte-aligned payloads
+	const rootDirOff = 0
+	const iconDirOff = 32
+	grpDirOff := uint32(iconDirOff + 16 + 8*count)
+	langDirStart := grpDirOff + 24
+	dataEntriesStart := langDirStart + uint32(24*(count+1))
+	payloadStart := dataEntriesStart + uint32(16*(count+1))
+
+	var rsrc bytes.Buffer
+	writeDirHeader := func(numIDEntries uint16) {
+		var hdr [16]byte
+		binary.LittleEndian.PutUint16(hdr[14:16], numIDEntries)
+		rsrc.Write(hdr[:])
+	}
+	writeDirEntry := func(id, offset uint32) {
+		_ = binary.Write(&rsrc, binary.LittleEndian, id)
+		_ = binary.Write(&rsrc, binary.LittleEndian, offset)
+	}
+
+	// Root directory: RT_ICON (3) and RT_GROUP_ICON (14).
+	_ = rootDirOff
+	writeDirHeader(2)
+	writeDirEntry(3, 0x80000000|uint32(iconDirOff))
+	writeDirEntry(14, 0x80000000|grpDirOff)
+
+	// RT_ICON directory: IDs 1..count.
+	writeDirHeader(uint16(count))
+	for i := 0; i < count; i++ {
+		writeDirEntry(uint32(i+1), 0x80000000|(langDirStart+uint32(24*i)))
+	}
+
+	// RT_GROUP_ICON directory: ID 1.
+	writeDirHeader(1)
+	writeDirEntry(1, 0x80000000|(langDirStart+uint32(24*count)))
+
+	// Language directories (en-US = 0x0409).
+	for k := 0; k < count+1; k++ {
+		writeDirHeader(1)
+		writeDirEntry(0x0409, dataEntriesStart+uint32(16*k))
+	}
+
+	// Data entries.
+	curRVA := payloadStart
+	for _, p := range payloads {
+		_ = binary.Write(&rsrc, binary.LittleEndian, curRVA)
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(len(p)))
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(0)) // CodePage
+		_ = binary.Write(&rsrc, binary.LittleEndian, uint32(0)) // Reserved
+		padded := (uint32(len(p)) + 3) &^ 3
+		curRVA += padded
+	}
+
+	// Payloads padded to 4-byte alignment.
+	var zeroPad [3]byte
+	for _, p := range payloads {
+		rsrc.Write(p)
+		if rem := len(p) % 4; rem != 0 {
+			rsrc.Write(zeroPad[:4-rem])
+		}
+	}
+
+	rsrcBytes := rsrc.Bytes()
+	nrel := uint32(count + 1)
+	const coffHeaderSize = 20
+	const secHeaderSize = 40
+	const rptr = coffHeaderSize + secHeaderSize
+	relptr := uint32(rptr + len(rsrcBytes))
+	symptr := relptr + 10*nrel
+
+	var out bytes.Buffer
+	out.Grow(int(symptr) + 18 + 4)
+
+	// COFF file header (20 bytes).
+	_ = binary.Write(&out, binary.LittleEndian, machine)
+	_ = binary.Write(&out, binary.LittleEndian, uint16(1)) // NumberOfSections
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0)) // TimeDateStamp
+	_ = binary.Write(&out, binary.LittleEndian, symptr)    // PointerToSymbolTable
+	_ = binary.Write(&out, binary.LittleEndian, uint32(1)) // NumberOfSymbols
+	_ = binary.Write(&out, binary.LittleEndian, uint16(0)) // SizeOfOptionalHeader
+	_ = binary.Write(&out, binary.LittleEndian, uint16(0)) // Characteristics
+
+	// Section header for .rsrc (40 bytes).
+	var secName [8]byte
+	copy(secName[:], ".rsrc")
+	out.Write(secName[:])
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0))              // VirtualSize
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0))              // VirtualAddress
+	_ = binary.Write(&out, binary.LittleEndian, uint32(len(rsrcBytes))) // SizeOfRawData
+	_ = binary.Write(&out, binary.LittleEndian, uint32(rptr))           // PointerToRawData
+	_ = binary.Write(&out, binary.LittleEndian, relptr)                 // PointerToRelocations
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0))              // PointerToLinenumbers
+	_ = binary.Write(&out, binary.LittleEndian, uint16(nrel))           // NumberOfRelocations
+	_ = binary.Write(&out, binary.LittleEndian, uint16(0))              // NumberOfLinenumbers
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0x40000040))     // IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ
+
+	// Section data.
+	out.Write(rsrcBytes)
+
+	// Relocations (10 bytes each).
+	for k := uint32(0); k < nrel; k++ {
+		_ = binary.Write(&out, binary.LittleEndian, dataEntriesStart+16*k)
+		_ = binary.Write(&out, binary.LittleEndian, uint32(0)) // SymbolTableIndex = .rsrc
+		_ = binary.Write(&out, binary.LittleEndian, relocType)
+	}
+
+	// Symbol table entry for .rsrc (18 bytes).
+	out.Write(secName[:])
+	_ = binary.Write(&out, binary.LittleEndian, uint32(0)) // Value
+	_ = binary.Write(&out, binary.LittleEndian, int16(1))  // SectionNumber (1-based)
+	_ = binary.Write(&out, binary.LittleEndian, uint16(0)) // Type
+	out.WriteByte(3)                                       // IMAGE_SYM_CLASS_STATIC
+	out.WriteByte(0)                                       // NumberOfAuxSymbols
+
+	// Empty string table (size = 4).
+	_ = binary.Write(&out, binary.LittleEndian, uint32(4))
+
+	return out.Bytes(), nil
+}
+
 // --- portable ---
 
 type portableOptions struct {
@@ -622,13 +839,22 @@ func cmdNotes(args []string) error {
 	repo := fs.String("repo", "", "GitHub repository (owner/name)")
 	outBody := fs.String("out-body", "release-notes.md", "Output Markdown file path")
 	outSums := fs.String("out-sums", filepath.Join("dist", "SHA256SUMS.txt"), "Output SHA256SUMS.txt path")
+	introFile := fs.String("intro", "", "Optional Markdown intro file prepended before Download section")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *dir == "" || *ver == "" || *tag == "" || *repo == "" {
 		return errors.New("--dir, --version, --tag, and --repo are required")
 	}
-	body, sums, err := generateReleaseNotes(*dir, *ver, *tag, *repo)
+	var introText string
+	if strings.TrimSpace(*introFile) != "" {
+		rawIntro, err := os.ReadFile(*introFile)
+		if err != nil {
+			return fmt.Errorf("read intro file: %w", err)
+		}
+		introText = string(rawIntro)
+	}
+	body, sums, err := generateReleaseNotesWithIntro(*dir, *ver, *tag, *repo, introText)
 	if err != nil {
 		return err
 	}
@@ -645,6 +871,10 @@ func cmdNotes(args []string) error {
 }
 
 func generateReleaseNotes(dir, rawVersion, rawTag, repo string) (markdown string, sumsTxt string, err error) {
+	return generateReleaseNotesWithIntro(dir, rawVersion, rawTag, repo, "")
+}
+
+func generateReleaseNotesWithIntro(dir, rawVersion, rawTag, repo, introMarkdown string) (markdown string, sumsTxt string, err error) {
 	ver := strings.TrimPrefix(strings.TrimSpace(rawVersion), "v")
 	tag := strings.TrimSpace(rawTag)
 	if tag == "" {
@@ -716,6 +946,10 @@ func generateReleaseNotes(dir, rawVersion, rawTag, repo string) (markdown string
 	}
 
 	var md strings.Builder
+	if trimmed := strings.TrimSpace(introMarkdown); trimmed != "" {
+		md.WriteString(trimmed)
+		md.WriteString("\n\n")
+	}
 	md.WriteString("## Download\n\n")
 	md.WriteString("| Package | x64 | ARM64 |\n")
 	md.WriteString("| :--- | :--- | :--- |\n")

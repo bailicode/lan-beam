@@ -52,6 +52,11 @@ if ($Arch -eq "all" -or $Arch -eq "arm64") {
 }
 
 try {
+    $sysoArch = if ($Arch -eq "x64") { "amd64" } else { $Arch }
+    Write-Host "==> [Windows] Generating COFF icon resources (.syso)..." -ForegroundColor Cyan
+    & go run ./cmd/release-helper syso --ico (Join-Path $RepoRoot "internal\desktop\assets\lanbeam.ico") --arch $sysoArch --out-dir $RepoRoot
+    if ($LASTEXITCODE -ne 0) { throw "syso generation failed" }
+
     foreach ($t in $Targets) {
         $archName = $t.Name
         $goArch = $t.GoArch
@@ -97,6 +102,7 @@ try {
 }
 finally {
     Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
+    Remove-Item -Force (Join-Path $RepoRoot "resource_windows_amd64.syso"), (Join-Path $RepoRoot "resource_windows_arm64.syso") -ErrorAction SilentlyContinue
     if (Test-Path $StageRoot) {
         Remove-Item -Recurse -Force $StageRoot -ErrorAction SilentlyContinue
     }

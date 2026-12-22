@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 APP_NAME="LanBeam"
 OUT_DIR="output"
@@ -29,6 +29,15 @@ print_size() {
   echo "     OK (${size} bytes) : ${file}"
 }
 
+gen_win_syso() {
+  echo "[图标] 生成 Windows COFF 图标资源 (.syso)..."
+  go run ./cmd/release-helper syso --arch all --out-dir .
+}
+
+clean_win_syso() {
+  rm -f resource_windows_amd64.syso resource_windows_arm64.syso
+}
+
 do_build() {
   mkdir -p "$OUT_DIR"
   local ext=""
@@ -38,10 +47,16 @@ do_build() {
   if [[ "$host_os" == "windows" ]]; then
     ext=".exe"
     ldflags="-s -w -H=windowsgui${VER_LDFLAGS}"
+    trap clean_win_syso EXIT
+    gen_win_syso
   fi
   local target="${OUT_DIR}/${APP_NAME}${ext}"
   echo "[构建] 正在编译当前平台二进制 (${host_os}/$(go env GOARCH))..."
   CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$target" .
+  if [[ "$host_os" == "windows" ]]; then
+    clean_win_syso
+    trap - EXIT
+  fi
   print_size "$target"
 }
 
@@ -57,6 +72,8 @@ cross_build() {
 }
 
 do_all() {
+  trap clean_win_syso EXIT
+  gen_win_syso
   echo "[构建] 正在交叉编译全平台二进制 (6 个目标，零 CGO)..."
   cross_build windows amd64 "${OUT_DIR}/windows-amd64/${APP_NAME}.exe" "-s -w -H=windowsgui${VER_LDFLAGS}"
   cross_build windows arm64 "${OUT_DIR}/windows-arm64/${APP_NAME}.exe" "-s -w -H=windowsgui${VER_LDFLAGS}"
@@ -64,6 +81,8 @@ do_all() {
   cross_build linux arm64 "${OUT_DIR}/linux-arm64/${APP_NAME}" "-s -w${VER_LDFLAGS}"
   cross_build darwin amd64 "${OUT_DIR}/darwin-amd64/${APP_NAME}" "-s -w${VER_LDFLAGS}"
   cross_build darwin arm64 "${OUT_DIR}/darwin-arm64/${APP_NAME}" "-s -w${VER_LDFLAGS}"
+  clean_win_syso
+  trap - EXIT
   echo "[完成] 全部二进制已输出至 ${OUT_DIR}/ 目录。"
 }
 
@@ -102,7 +121,7 @@ do_clean() {
 
 show_help() {
   cat <<EOF
-用法: ./build.sh [命令] [附加参数]
+用法: ./scripts/build.sh [命令] [附加参数]
   无参数    交互菜单（非交互终端默认执行 build）
   build     编译当前平台二进制 (${OUT_DIR}/${APP_NAME})
   all       交叉编译 Win GUI/Mac/Linux (amd64+arm64)

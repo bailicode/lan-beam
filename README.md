@@ -48,25 +48,25 @@ bash scripts/check.sh
 
 ### 跨平台脚本
 
-- **Windows**：双击 `build.bat` 弹出菜单，或命令行：
+- **Windows**：双击 `scripts\build.bat` 弹出菜单，或命令行：
   ```bat
-  build.bat build          :: 编译无黑框桌面单文件 (output\LanBeam.exe)
-  build.bat cli            :: 编译控制台 CLI 版 (output\LanBeam-cli.exe)
-  build.bat all            :: 交叉编译 6 个平台目标 (Win GUI / Mac / Linux amd64+arm64)
-  build.bat check          :: 运行一键门禁 (scripts\check.ps1)
-  build.bat dev            :: 启动本地开发
-  build.bat test           :: 运行全部测试
-  build.bat fmt            :: 格式化代码
-  build.bat clean          :: 清理 output\
+  scripts\build.bat build          :: 编译无黑框桌面单文件 (output\LanBeam.exe)
+  scripts\build.bat cli            :: 编译控制台 CLI 版 (output\LanBeam-cli.exe)
+  scripts\build.bat all            :: 交叉编译 6 个平台目标 (Win GUI / Mac / Linux amd64+arm64)
+  scripts\build.bat check          :: 运行一键门禁 (scripts\check.ps1)
+  scripts\build.bat dev            :: 启动本地开发
+  scripts\build.bat test           :: 运行全部测试
+  scripts\build.bat fmt            :: 格式化代码
+  scripts\build.bat clean          :: 清理 output\
   ```
 - **macOS / Linux**：
   ```bash
-  chmod +x build.sh
-  ./build.sh build         # 编译当前平台二进制 (output/LanBeam)
-  ./build.sh all           # 交叉编译全平台 6 个目标
-  ./build.sh check         # 运行一键门禁 (scripts/check.sh)
-  ./build.sh dev           # 本地开发运行
-  ./build.sh test          # 运行测试（含 -race）
+  chmod +x scripts/build.sh
+  ./scripts/build.sh build         # 编译当前平台二进制 (output/LanBeam)
+  ./scripts/build.sh all           # 交叉编译全平台 6 个目标
+  ./scripts/build.sh check         # 运行一键门禁 (scripts/check.sh)
+  ./scripts/build.sh dev           # 本地开发运行
+  ./scripts/build.sh test          # 运行测试（含 -race）
   ```
 
 ### 发布与三端安装包（GitHub Actions）

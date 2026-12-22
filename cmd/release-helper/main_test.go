@@ -315,6 +315,138 @@ func TestGenerateReleaseNotesPreVTag(t *testing.T) {
 	}
 }
 
+func TestGenerateReleaseNotesWithIntro(t *testing.T) {
+	tmp := t.TempDir()
+	asset := "LanBeam-0.1.0-pre-windows-x64-Setup.exe"
+	if err := os.WriteFile(filepath.Join(tmp, asset), []byte("setup-bin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	intro := "**LanBeam** intro line\n\n## 核心亮点\n\n- Fast LAN transfer\n"
+	md, _, err := generateReleaseNotesWithIntro(tmp, "0.1.0-pre", "pre-v0.1.0", "yezihack/lanbeam", intro)
+	if err != nil {
+		t.Fatalf("generateReleaseNotesWithIntro: %v", err)
+	}
+	introIdx := strings.Index(md, "## 核心亮点")
+	dlIdx := strings.Index(md, "## Download")
+	if introIdx < 0 || dlIdx < 0 || introIdx >= dlIdx {
+		t.Fatalf("expected intro before Download section (introIdx=%d dlIdx=%d):\n%s", introIdx, dlIdx, md)
+	}
+}
+
+func TestBuildWindowsSysoFromProjectIcon(t *testing.T) {
+	icoPath := filepath.Join("..", "..", "internal", "desktop", "assets", "lanbeam.ico")
+	icoData, err := os.ReadFile(icoPath)
+	if err != nil {
+		t.Fatalf("read project ico: %v", err)
+	}
+	count := int(binary.LittleEndian.Uint16(icoData[4:6]))
+	wantFrames := make([][]byte, 0, count)
+	for i := 0; i < count; i++ {
+		off := 6 + 16*i
+		sz := int(binary.LittleEndian.Uint32(icoData[off+8 : off+12]))
+		ptr := int(binary.LittleEndian.Uint32(icoData[off+12 : off+16]))
+		wantFrames = append(wantFrames, icoData[ptr:ptr+sz])
+	}
+
+	readDataEntry := func(t *testing.T, rsrc []byte, langDirOff uint32) (uint32, uint32) {
+		t.Helper()
+		if int(langDirOff)+24 > len(rsrc) {
+			t.Fatalf("lang dir out of bounds at %d", langDirOff)
+		}
+		dataEntryOff := binary.LittleEndian.Uint32(rsrc[langDirOff+20 : langDirOff+24])
+		if int(dataEntryOff)+16 > len(rsrc) {
+			t.Fatalf("data entry out of bounds at %d", dataEntryOff)
+		}
+		rva := binary.LittleEndian.Uint32(rsrc[dataEntryOff : dataEntryOff+4])
+		size := binary.LittleEndian.Uint32(rsrc[dataEntryOff+4 : dataEntryOff+8])
+		if int(rva)+int(size) > len(rsrc) {
+			t.Fatalf("resource payload out of bounds: rva=%d size=%d len=%d", rva, size, len(rsrc))
+		}
+		return rva, size
+	}
+
+	cases := []struct {
+		goarch    string
+		machine   uint16
+		relocType uint16
+	}{
+		{goarch: "amd64", machine: 0x8664, relocType: 0x0003},
+		{goarch: "arm64", machine: 0xAA64, relocType: 0x0002},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.goarch, func(t *testing.T) {
+			data, err := buildWindowsSysoFromICO(icoData, tc.goarch)
+			if err != nil {
+				t.Fatalf("buildWindowsSysoFromICO(%s): %v", tc.goarch, err)
+			}
+			if len(data) < 60 {
+				t.Fatalf("syso too short: %d", len(data))
+			}
+			gotMachine := binary.LittleEndian.Uint16(data[0:2])
+			nsec := binary.LittleEndian.Uint16(data[2:4])
+			if gotMachine != tc.machine || nsec != 1 {
+				t.Fatalf("COFF header mismatch: machine=0x%04x nsec=%d, want 0x%04x/1", gotMachine, nsec, tc.machine)
+			}
+			secName := string(bytes.TrimRight(data[20:28], "\x00"))
+			if secName != ".rsrc" {
+				t.Fatalf("section name = %q, want .rsrc", secName)
+			}
+			rsize := binary.LittleEndian.Uint32(data[36:40])
+			rptr := binary.LittleEndian.Uint32(data[40:44])
+			relptr := binary.LittleEndian.Uint32(data[44:48])
+			nrel := int(binary.LittleEndian.Uint16(data[52:54]))
+			if int(rptr)+int(rsize) > len(data) {
+				t.Fatalf(".rsrc out of bounds: rptr=%d rsize=%d total=%d", rptr, rsize, len(data))
+			}
+			if nrel != len(wantFrames)+1 {
+				t.Fatalf("reloc count = %d, want %d", nrel, len(wantFrames)+1)
+			}
+			for i := 0; i < nrel; i++ {
+				roff := int(relptr) + 10*i
+				if roff+10 > len(data) {
+					t.Fatalf("reloc[%d] out of bounds", i)
+				}
+				rt := binary.LittleEndian.Uint16(data[roff+8 : roff+10])
+				if rt != tc.relocType {
+					t.Fatalf("reloc[%d] type = 0x%04x, want 0x%04x", i, rt, tc.relocType)
+				}
+			}
+
+			rsrc := data[rptr : rptr+rsize]
+			iconDirOff := binary.LittleEndian.Uint32(rsrc[20:24]) & 0x7fffffff
+			grpDirOff := binary.LittleEndian.Uint32(rsrc[28:32]) & 0x7fffffff
+			iconCount := int(binary.LittleEndian.Uint16(rsrc[iconDirOff+14 : iconDirOff+16]))
+			if iconCount != len(wantFrames) {
+				t.Fatalf("RT_ICON count = %d, want %d", iconCount, len(wantFrames))
+			}
+			for i, wantPNG := range wantFrames {
+				eoff := int(iconDirOff) + 16 + 8*i
+				id := binary.LittleEndian.Uint32(rsrc[eoff : eoff+4])
+				if id != uint32(i+1) {
+					t.Fatalf("RT_ICON entry[%d] id = %d, want %d", i, id, i+1)
+				}
+				langOff := binary.LittleEndian.Uint32(rsrc[eoff+4:eoff+8]) & 0x7fffffff
+				rva, sz := readDataEntry(t, rsrc, langOff)
+				gotPNG := rsrc[rva : rva+sz]
+				if !bytes.Equal(gotPNG, wantPNG) {
+					t.Fatalf("RT_ICON id=%d payload mismatch", id)
+				}
+			}
+
+			grpLangOff := binary.LittleEndian.Uint32(rsrc[grpDirOff+20:grpDirOff+24]) & 0x7fffffff
+			grpRVA, grpSz := readDataEntry(t, rsrc, grpLangOff)
+			grpData := rsrc[grpRVA : grpRVA+grpSz]
+			if len(grpData) != 6+14*len(wantFrames) {
+				t.Fatalf("RT_GROUP_ICON size = %d, want %d", len(grpData), 6+14*len(wantFrames))
+			}
+			if gotGrpCount := int(binary.LittleEndian.Uint16(grpData[4:6])); gotGrpCount != len(wantFrames) {
+				t.Fatalf("RT_GROUP_ICON count = %d, want %d", gotGrpCount, len(wantFrames))
+			}
+		})
+	}
+}
+
 func TestReleaseWorkflowAndTemplatesGuardrails(t *testing.T) {
 	root := filepath.Join("..", "..")
 	mustContain := func(rel string, tokens ...string) {
@@ -349,6 +481,7 @@ func TestReleaseWorkflowAndTemplatesGuardrails(t *testing.T) {
 		"LanBeam-${VERSION}-linux-arm64.rpm",
 		"LanBeam-${VERSION}-linux-x64-Portable.tar.gz",
 		"SHA256SUMS.txt",
+		"packaging/release-intro.md",
 		"gh release",
 	)
 	mustContain("packaging/windows/installer.nsi",

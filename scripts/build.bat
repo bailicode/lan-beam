@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 set "APP_NAME=LanBeam"
 set "OUT_DIR=output"
@@ -72,38 +72,74 @@ goto :do_help_err
 
 :do_build
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+call :gen_win_syso
+if errorlevel 1 goto :fail
 echo [BUILD] Building Windows GUI desktop binary (no console window, zero CGO)...
 set "CGO_ENABLED=0"
 go build -trimpath -ldflags "-s -w -H=windowsgui%VER_LDFLAGS%" -o "%OUT_DIR%\%APP_NAME%.exe" .
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+call :clean_win_syso
+if not "%BUILD_ERR%"=="0" (
+    set "ERRORLEVEL=%BUILD_ERR%"
+    goto :fail
+)
 call :print_size "%OUT_DIR%\%APP_NAME%.exe"
 goto :done
 
 :do_cli
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+call :gen_win_syso
+if errorlevel 1 goto :fail
 echo [BUILD] Building Windows console CLI binary (zero CGO)...
 set "CGO_ENABLED=0"
 go build -trimpath -ldflags "-s -w%VER_LDFLAGS%" -o "%OUT_DIR%\%APP_NAME%-cli.exe" .
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+call :clean_win_syso
+if not "%BUILD_ERR%"=="0" (
+    set "ERRORLEVEL=%BUILD_ERR%"
+    goto :fail
+)
 call :print_size "%OUT_DIR%\%APP_NAME%-cli.exe"
 goto :done
 
 :do_all
+call :gen_win_syso
+if errorlevel 1 goto :fail
 echo [BUILD] Cross-compiling all 6 platform targets (zero CGO)...
 call :cross_build windows amd64 "%OUT_DIR%\windows-amd64\%APP_NAME%.exe" "-s -w -H=windowsgui%VER_LDFLAGS%"
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+if not "%BUILD_ERR%"=="0" goto :do_all_done
 call :cross_build windows arm64 "%OUT_DIR%\windows-arm64\%APP_NAME%.exe" "-s -w -H=windowsgui%VER_LDFLAGS%"
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+if not "%BUILD_ERR%"=="0" goto :do_all_done
 call :cross_build linux amd64 "%OUT_DIR%\linux-amd64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+if not "%BUILD_ERR%"=="0" goto :do_all_done
 call :cross_build linux arm64 "%OUT_DIR%\linux-arm64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+if not "%BUILD_ERR%"=="0" goto :do_all_done
 call :cross_build darwin amd64 "%OUT_DIR%\darwin-amd64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+if not "%BUILD_ERR%"=="0" goto :do_all_done
 call :cross_build darwin arm64 "%OUT_DIR%\darwin-arm64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
-if errorlevel 1 goto :fail
+set "BUILD_ERR=%ERRORLEVEL%"
+:do_all_done
+call :clean_win_syso
+if not "%BUILD_ERR%"=="0" (
+    set "ERRORLEVEL=%BUILD_ERR%"
+    goto :fail
+)
 echo [DONE] All binaries written to %OUT_DIR%\
 goto :done
+
+:gen_win_syso
+echo [ICON] Generating Windows COFF icon resources (.syso)...
+go run ./cmd/release-helper syso --arch all --out-dir .
+exit /b %ERRORLEVEL%
+
+:clean_win_syso
+del /q resource_windows_amd64.syso resource_windows_arm64.syso >nul 2>&1
+exit /b 0
 
 :cross_build
 set "GOOS=%~1"
@@ -171,7 +207,7 @@ call :show_help
 goto :done
 
 :show_help
-echo Usage: build.bat [command] [args...]
+echo Usage: scripts\build.bat [command] [args...]
 echo   (no args) Interactive menu (for double-clicking)
 echo   build     Build Windows GUI desktop binary (%OUT_DIR%\%APP_NAME%.exe)
 echo   cli       Build Windows console CLI binary (%OUT_DIR%\%APP_NAME%-cli.exe)

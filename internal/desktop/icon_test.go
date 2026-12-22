@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image/png"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -98,108 +96,5 @@ func TestIconICOMultiSizeTransparentIntegrity(t *testing.T) {
 				t.Fatalf("expected dark L horizontal groove pixel at (128,168), got RGBA8=(%d,%d,%d,%d)", r>>8, g>>8, bl>>8, al>>8)
 			}
 		}
-	}
-}
-
-func TestWindowsSysoIconParity(t *testing.T) {
-	_, wantFrames := parseICOFrames(t, IconICO)
-	cases := []struct {
-		file      string
-		machine   uint16
-		relocType uint16
-	}{
-		{file: "resource_windows_amd64.syso", machine: 0x8664, relocType: 0x0003},
-		{file: "resource_windows_arm64.syso", machine: 0xaa64, relocType: 0x0002},
-	}
-
-	readDataEntry := func(t *testing.T, rsrc []byte, langDirOff uint32) (uint32, uint32) {
-		t.Helper()
-		if int(langDirOff)+24 > len(rsrc) {
-			t.Fatalf("lang dir out of bounds at %d", langDirOff)
-		}
-		dataEntryOff := binary.LittleEndian.Uint32(rsrc[langDirOff+20 : langDirOff+24])
-		if int(dataEntryOff)+16 > len(rsrc) {
-			t.Fatalf("data entry out of bounds at %d", dataEntryOff)
-		}
-		rva := binary.LittleEndian.Uint32(rsrc[dataEntryOff : dataEntryOff+4])
-		size := binary.LittleEndian.Uint32(rsrc[dataEntryOff+4 : dataEntryOff+8])
-		if int(rva)+int(size) > len(rsrc) {
-			t.Fatalf("resource payload out of bounds: rva=%d size=%d len=%d", rva, size, len(rsrc))
-		}
-		return rva, size
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.file, func(t *testing.T) {
-			path := filepath.Join("..", "..", tc.file)
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", tc.file, err)
-			}
-			if len(data) < 60 {
-				t.Fatalf("%s too short: %d", tc.file, len(data))
-			}
-			gotMachine := binary.LittleEndian.Uint16(data[0:2])
-			nsec := binary.LittleEndian.Uint16(data[2:4])
-			if gotMachine != tc.machine || nsec != 1 {
-				t.Fatalf("COFF header mismatch: machine=0x%04x nsec=%d, want 0x%04x/1", gotMachine, nsec, tc.machine)
-			}
-			secName := string(bytes.TrimRight(data[20:28], "\x00"))
-			if secName != ".rsrc" {
-				t.Fatalf("section name = %q, want .rsrc", secName)
-			}
-			rsize := binary.LittleEndian.Uint32(data[36:40])
-			rptr := binary.LittleEndian.Uint32(data[40:44])
-			relptr := binary.LittleEndian.Uint32(data[44:48])
-			nrel := int(binary.LittleEndian.Uint16(data[52:54]))
-			if int(rptr)+int(rsize) > len(data) {
-				t.Fatalf(".rsrc out of bounds: rptr=%d rsize=%d total=%d", rptr, rsize, len(data))
-			}
-			if nrel != len(wantFrames)+1 {
-				t.Fatalf("reloc count = %d, want %d", nrel, len(wantFrames)+1)
-			}
-			for i := 0; i < nrel; i++ {
-				roff := int(relptr) + 10*i
-				if roff+10 > len(data) {
-					t.Fatalf("reloc[%d] out of bounds", i)
-				}
-				rt := binary.LittleEndian.Uint16(data[roff+8 : roff+10])
-				if rt != tc.relocType {
-					t.Fatalf("reloc[%d] type = 0x%04x, want 0x%04x", i, rt, tc.relocType)
-				}
-			}
-
-			rsrc := data[rptr : rptr+rsize]
-			// Root dir has RT_ICON (id=3) and RT_GROUP_ICON (id=14).
-			iconDirOff := binary.LittleEndian.Uint32(rsrc[20:24]) & 0x7fffffff
-			grpDirOff := binary.LittleEndian.Uint32(rsrc[28:32]) & 0x7fffffff
-			iconCount := int(binary.LittleEndian.Uint16(rsrc[iconDirOff+14 : iconDirOff+16]))
-			if iconCount != len(wantFrames) {
-				t.Fatalf("RT_ICON count = %d, want %d", iconCount, len(wantFrames))
-			}
-			for i, wantPNG := range wantFrames {
-				eoff := int(iconDirOff) + 16 + 8*i
-				id := binary.LittleEndian.Uint32(rsrc[eoff : eoff+4])
-				if id != uint32(i+1) {
-					t.Fatalf("RT_ICON entry[%d] id = %d, want %d", i, id, i+1)
-				}
-				langOff := binary.LittleEndian.Uint32(rsrc[eoff+4:eoff+8]) & 0x7fffffff
-				rva, sz := readDataEntry(t, rsrc, langOff)
-				gotPNG := rsrc[rva : rva+sz]
-				if !bytes.Equal(gotPNG, wantPNG) {
-					t.Fatalf("RT_ICON id=%d payload mismatch (got %d bytes, want %d bytes)", id, len(gotPNG), len(wantPNG))
-				}
-			}
-
-			grpLangOff := binary.LittleEndian.Uint32(rsrc[grpDirOff+20:grpDirOff+24]) & 0x7fffffff
-			grpRVA, grpSz := readDataEntry(t, rsrc, grpLangOff)
-			grpData := rsrc[grpRVA : grpRVA+grpSz]
-			if len(grpData) != 6+14*len(wantFrames) {
-				t.Fatalf("RT_GROUP_ICON size = %d, want %d", len(grpData), 6+14*len(wantFrames))
-			}
-			if gotGrpCount := int(binary.LittleEndian.Uint16(grpData[4:6])); gotGrpCount != len(wantFrames) {
-				t.Fatalf("RT_GROUP_ICON count = %d, want %d", gotGrpCount, len(wantFrames))
-			}
-		})
 	}
 }

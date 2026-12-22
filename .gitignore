@@ -17,3 +17,10 @@ dist/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Generated Windows COFF icon resources (rebuilt on demand via cmd/release-helper syso)
+*.syso
+
+# Local workflow docs & agent instructions
+.baili/
+AGENTS.md
