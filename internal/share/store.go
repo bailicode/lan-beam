@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -111,7 +113,10 @@ func (s *MessageStore) Delete(id string) bool {
 	if idx < 0 {
 		return false
 	}
-	s.messages = append(s.messages[:idx], s.messages[idx+1:]...)
+	copy(s.messages[idx:], s.messages[idx+1:])
+	// Zero vacated tail slot so GC can reclaim strings/attachments immediately.
+	s.messages[len(s.messages)-1] = Message{}
+	s.messages = s.messages[:len(s.messages)-1]
 	if s.persist {
 		_ = s.saveLocked()
 	}
@@ -122,11 +127,33 @@ func (s *MessageStore) Delete(id string) bool {
 func (s *MessageStore) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.messages = s.messages[:0]
+	s.messages = make([]Message, 0, 16)
 	if s.persist {
 		return s.saveLocked()
 	}
 	return nil
+}
+
+// AllowsPath reports whether cleanRel matches an attachment (or a file inside a folder attachment) in the live stream.
+func (s *MessageStore) AllowsPath(cleanRel string) bool {
+	target := strings.Trim(path.Clean(strings.ReplaceAll(cleanRel, "\\", "/")), "/")
+	if target == "" || target == "." {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, msg := range s.messages {
+		for _, att := range msg.Attachments {
+			attPath := strings.Trim(path.Clean(strings.ReplaceAll(att.RelPath, "\\", "/")), "/")
+			if attPath == "" || attPath == "." {
+				continue
+			}
+			if target == attPath || (att.IsDir && strings.HasPrefix(target, attPath+"/")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *MessageStore) saveLocked() error {

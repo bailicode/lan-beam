@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LanBeam
+Comment=Lightweight zero-dependency LAN message and file transfer tool
+Comment[zh_CN]=极轻零依赖的局域网消息与文件/目录双向收发工具
+Exec=/usr/bin/LanBeam
+Icon=lanbeam
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+StartupNotify=false

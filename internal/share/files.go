@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -20,7 +22,15 @@ import (
 const (
 	streamBufSize   = 256 * 1024 // 256KB streaming copy buffer
 	maxPreviewBytes = 512 * 1024 // 512KB inline text preview cap
+	errDirPausedMsg = "shared directory is paused by host"
 )
+
+var streamBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, streamBufSize)
+		return &b
+	},
+}
 
 var unsafeInlineExtensions = map[string]bool{
 	".html": true, ".htm": true, ".xhtml": true, ".shtml": true,
@@ -78,6 +88,10 @@ func buildBreadcrumbs(cleanRel string) []breadcrumb {
 }
 
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	if s.isDirBlockedForRequest(r) {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		return
+	}
 	reqPath := r.URL.Query().Get("path")
 	absDir, cleanRel, err := SafeResolve(s.opts.RootDir, reqPath)
 	if err != nil {
@@ -183,7 +197,9 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func streamToFileDetectMime(r io.Reader, dst *os.File) (written int64, mimeType string, err error) {
-	buf := make([]byte, streamBufSize)
+	bp := streamBufPool.Get().(*[]byte)
+	defer streamBufPool.Put(bp)
+	buf := *bp
 	sniff := make([]byte, 0, 512)
 	for {
 		n, readErr := r.Read(buf)
@@ -253,6 +269,11 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 	if target == "" {
 		target = "stream"
 	}
+	dirBlocked := s.isDirBlockedForRequest(r)
+	if dirBlocked && target != "stream" {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		return
+	}
 	dir := r.URL.Query().Get("dir")
 	sender := strings.TrimSpace(r.URL.Query().Get("sender"))
 	text := r.URL.Query().Get("text")
@@ -288,6 +309,15 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 			switch formName {
 			case "target":
 				if sVal == "dir" || sVal == "stream" {
+					if (dirBlocked || s.isDirBlockedForRequest(r)) && sVal != "stream" {
+						for _, att := range attachments {
+							if abs, _, rErr := SafeResolve(s.opts.RootDir, att.RelPath); rErr == nil {
+								_ = os.Remove(abs)
+							}
+						}
+						writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+						return
+					}
 					target = sVal
 					baseAbs, _, err = s.resolveUploadBase(target, dir)
 					if err != nil {
@@ -425,6 +455,11 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 			announce = "0"
 		}
 	}
+	dirBlocked := s.isDirBlockedForRequest(r)
+	if dirBlocked && !exact && (target != "stream" || announce != "1") {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		return
+	}
 	sender := strings.TrimSpace(q.Get("sender"))
 	if sender == "" {
 		sender = "Anonymous"
@@ -453,6 +488,10 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 		absPath, cleanRel, err = SafeResolve(s.opts.RootDir, rawName)
 		if err != nil || cleanRel == "" {
 			writeJSONError(w, http.StatusBadRequest, "invalid exact upload path")
+			return
+		}
+		if dirBlocked && !s.isActiveStreamFolderChild(cleanRel) {
+			writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
 			return
 		}
 		if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
@@ -563,6 +602,10 @@ func (s *Server) handleFolderInit(w http.ResponseWriter, r *http.Request) {
 	if req.Target == "" {
 		req.Target = "stream"
 	}
+	if s.isDirBlockedForRequest(r) && req.Target != "stream" {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		return
+	}
 	parentAbs, _, err := s.resolveUploadBase(req.Target, req.Dir)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -573,8 +616,12 @@ func (s *Server) handleFolderInit(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	rootRel := s.relToRoot(absDir)
+	if req.Target == "stream" {
+		s.registerStreamFolder(rootRel)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"rootRelPath": s.relToRoot(absDir),
+		"rootRelPath": rootRel,
 		"folderName":  finalName,
 	})
 }
@@ -600,6 +647,10 @@ func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 	absDir, cleanRel, err := SafeResolve(s.opts.RootDir, req.RootRelPath)
 	if err != nil || cleanRel == "" {
 		writeJSONError(w, http.StatusBadRequest, "invalid folder path")
+		return
+	}
+	if s.isDirBlockedForRequest(r) && (req.Target != "stream" || !s.isActiveStreamFolder(cleanRel)) {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
 		return
 	}
 	info, err := os.Stat(absDir)
@@ -650,6 +701,7 @@ func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		createdMsg = &m
+		s.unregisterStreamFolder(cleanRel)
 		s.hub.Broadcast("message.created", m)
 	}
 	s.hub.Broadcast("fs.changed", map[string]any{"path": path.Dir(cleanRel)})
@@ -661,9 +713,13 @@ func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
-	absPath, _, err := SafeResolve(s.opts.RootDir, r.URL.Query().Get("path"))
+	absPath, cleanRel, err := SafeResolve(s.opts.RootDir, r.URL.Query().Get("path"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.isDirBlockedForRequest(r) && !s.isStreamAccessiblePath(cleanRel) {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
 		return
 	}
 	f, err := os.Open(absPath)
@@ -706,6 +762,14 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", FormatContentDisposition(info.Name(), false))
 	}
 
+	if r.Method == http.MethodGet {
+		action := AccessActionDownload
+		if inline {
+			action = AccessActionPreview
+		}
+		s.recordFileAccess(r, action, cleanRel, nil, info.Name(), info.Size())
+	}
+
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
@@ -713,6 +777,10 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	absPath, cleanRel, err := SafeResolve(s.opts.RootDir, r.URL.Query().Get("path"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.isDirBlockedForRequest(r) && !s.isStreamAccessiblePath(cleanRel) {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
 		return
 	}
 	f, err := os.Open(absPath)
@@ -732,7 +800,14 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	buf := make([]byte, maxPreviewBytes+1)
+	readCap := maxPreviewBytes + 1
+	if info.Size() >= 0 && info.Size()+1 < int64(readCap) {
+		readCap = int(info.Size()) + 1
+	}
+	if readCap < 1 {
+		readCap = 1
+	}
+	buf := make([]byte, readCap)
 	n, err := io.ReadFull(f, buf)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -743,6 +818,10 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		n = maxPreviewBytes
 	}
 	data := buf[:n]
+
+	if r.Method == http.MethodGet {
+		s.recordFileAccess(r, AccessActionPreview, cleanRel, nil, info.Name(), info.Size())
+	}
 
 	probeLen := len(data)
 	if probeLen > 8192 {
@@ -779,10 +858,15 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 		info     os.FileInfo
 	}
 	items := make([]targetItem, 0, len(relPaths))
+	dirBlocked := s.isDirBlockedForRequest(r)
 	for _, rp := range relPaths {
 		abs, cleanRel, err := SafeResolve(s.opts.RootDir, rp)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if dirBlocked && !s.isStreamAccessiblePath(cleanRel) {
+			writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
 			return
 		}
 		info, err := os.Stat(abs)
@@ -797,6 +881,29 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 		return
 	}
 
+	if r.Method == http.MethodGet || r.Method == http.MethodPost {
+		paths := make([]string, 0, len(items))
+		for _, it := range items {
+			if it.cleanRel != "" {
+				paths = append(paths, it.cleanRel)
+			}
+		}
+		relPath := ""
+		displayName := zipFilename
+		if len(items) == 1 {
+			relPath = items[0].cleanRel
+			if relPath != "" {
+				displayName = path.Base(relPath) + ".zip"
+			}
+		} else {
+			if len(paths) > 0 {
+				relPath = paths[0]
+			}
+			displayName = fmt.Sprintf("%s 等 %d 项 (.zip)", path.Base(items[0].cleanRel), len(items))
+		}
+		s.recordFileAccess(r, AccessActionZip, relPath, paths, displayName, 0)
+	}
+
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", FormatContentDisposition(zipFilename, false))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -804,7 +911,9 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 
-	copyBuf := make([]byte, streamBufSize)
+	bp := streamBufPool.Get().(*[]byte)
+	defer streamBufPool.Put(bp)
+	copyBuf := *bp
 	writtenEntries := make(map[string]bool)
 
 	addFile := func(absPath, entryName string, info os.FileInfo) error {
@@ -936,6 +1045,10 @@ func (s *Server) handleZipPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
+	if s.isDirBlockedForRequest(r) {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		return
+	}
 	if s.opts.ReadOnly {
 		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
 		return
@@ -987,6 +1100,10 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
+	if s.isDirBlockedForRequest(r) {
+		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		return
+	}
 	if s.opts.ReadOnly {
 		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
 		return

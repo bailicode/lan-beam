@@ -3,9 +3,11 @@ setlocal EnableExtensions
 
 cd /d "%~dp0"
 
-set "APP_NAME=lanbeam"
+set "APP_NAME=LanBeam"
 set "OUT_DIR=output"
 set "INTERACTIVE=0"
+set "VER_LDFLAGS="
+if not "%VERSION%"=="" set "VER_LDFLAGS= -X main.appVersion=%VERSION%"
 
 where go >nul 2>&1
 if errorlevel 1 (
@@ -27,25 +29,29 @@ goto :dispatch
 :menu
 cls
 echo =====================================================
-echo   LANBeam Cross-Platform Build ^& Dev Script (Windows)
+echo   LanBeam Cross-Platform Build ^& Dev Script (Windows)
 echo =====================================================
-echo   [1] Build current platform binary (%OUT_DIR%\%APP_NAME%.exe) [default]
-echo   [2] Cross-build all platforms (Win / Mac / Linux amd64+arm64)
-echo   [3] Run local dev server (go run .)
-echo   [4] Run all tests (go test -v ./...)
-echo   [5] Format Go code (gofmt -w .)
-echo   [6] Clean build artifacts (%OUT_DIR%\)
+echo   [1] Build Windows desktop binary (%OUT_DIR%\%APP_NAME%.exe) [default]
+echo   [2] Build Windows CLI binary (%OUT_DIR%\%APP_NAME%-cli.exe)
+echo   [3] Cross-build all platforms (Win GUI / Mac / Linux amd64+arm64)
+echo   [4] Run local dev server (go run .)
+echo   [5] Run full gate check (scripts\check.ps1)
+echo   [6] Run all tests (go test -v ./...)
+echo   [7] Format Go code (gofmt -w .)
+echo   [8] Clean build artifacts (%OUT_DIR%\)
 echo   [0] Exit
 echo =====================================================
 set "CHOICE="
 set /p "CHOICE=Select action [1]: "
 if "%CHOICE%"=="" set "CHOICE=1"
 if "%CHOICE%"=="1" set "ACTION=build" & goto :dispatch
-if "%CHOICE%"=="2" set "ACTION=all" & goto :dispatch
-if "%CHOICE%"=="3" set "ACTION=dev" & goto :dispatch
-if "%CHOICE%"=="4" set "ACTION=test" & goto :dispatch
-if "%CHOICE%"=="5" set "ACTION=fmt" & goto :dispatch
-if "%CHOICE%"=="6" set "ACTION=clean" & goto :dispatch
+if "%CHOICE%"=="2" set "ACTION=cli" & goto :dispatch
+if "%CHOICE%"=="3" set "ACTION=all" & goto :dispatch
+if "%CHOICE%"=="4" set "ACTION=dev" & goto :dispatch
+if "%CHOICE%"=="5" set "ACTION=check" & goto :dispatch
+if "%CHOICE%"=="6" set "ACTION=test" & goto :dispatch
+if "%CHOICE%"=="7" set "ACTION=fmt" & goto :dispatch
+if "%CHOICE%"=="8" set "ACTION=clean" & goto :dispatch
 if "%CHOICE%"=="0" exit /b 0
 echo [INFO] Invalid selection: %CHOICE%
 pause
@@ -53,8 +59,10 @@ goto :menu
 
 :dispatch
 if /i "%ACTION%"=="build" goto :do_build
+if /i "%ACTION%"=="cli" goto :do_cli
 if /i "%ACTION%"=="all" goto :do_all
 if /i "%ACTION%"=="dev" goto :do_dev
+if /i "%ACTION%"=="check" goto :do_check
 if /i "%ACTION%"=="test" goto :do_test
 if /i "%ACTION%"=="fmt" goto :do_fmt
 if /i "%ACTION%"=="clean" goto :do_clean
@@ -64,26 +72,35 @@ goto :do_help_err
 
 :do_build
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
-echo [BUILD] Building binary for current platform...
+echo [BUILD] Building Windows GUI desktop binary (no console window, zero CGO)...
 set "CGO_ENABLED=0"
-go build -trimpath -ldflags "-s -w" -o "%OUT_DIR%\%APP_NAME%.exe" .
+go build -trimpath -ldflags "-s -w -H=windowsgui%VER_LDFLAGS%" -o "%OUT_DIR%\%APP_NAME%.exe" .
 if errorlevel 1 goto :fail
 call :print_size "%OUT_DIR%\%APP_NAME%.exe"
 goto :done
 
+:do_cli
+if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
+echo [BUILD] Building Windows console CLI binary (zero CGO)...
+set "CGO_ENABLED=0"
+go build -trimpath -ldflags "-s -w%VER_LDFLAGS%" -o "%OUT_DIR%\%APP_NAME%-cli.exe" .
+if errorlevel 1 goto :fail
+call :print_size "%OUT_DIR%\%APP_NAME%-cli.exe"
+goto :done
+
 :do_all
-echo [BUILD] Cross-compiling all 6 platform targets...
-call :cross_build windows amd64 "%OUT_DIR%\windows-amd64\%APP_NAME%.exe"
+echo [BUILD] Cross-compiling all 6 platform targets (zero CGO)...
+call :cross_build windows amd64 "%OUT_DIR%\windows-amd64\%APP_NAME%.exe" "-s -w -H=windowsgui%VER_LDFLAGS%"
 if errorlevel 1 goto :fail
-call :cross_build windows arm64 "%OUT_DIR%\windows-arm64\%APP_NAME%.exe"
+call :cross_build windows arm64 "%OUT_DIR%\windows-arm64\%APP_NAME%.exe" "-s -w -H=windowsgui%VER_LDFLAGS%"
 if errorlevel 1 goto :fail
-call :cross_build linux amd64 "%OUT_DIR%\linux-amd64\%APP_NAME%"
+call :cross_build linux amd64 "%OUT_DIR%\linux-amd64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
 if errorlevel 1 goto :fail
-call :cross_build linux arm64 "%OUT_DIR%\linux-arm64\%APP_NAME%"
+call :cross_build linux arm64 "%OUT_DIR%\linux-arm64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
 if errorlevel 1 goto :fail
-call :cross_build darwin amd64 "%OUT_DIR%\darwin-amd64\%APP_NAME%"
+call :cross_build darwin amd64 "%OUT_DIR%\darwin-amd64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
 if errorlevel 1 goto :fail
-call :cross_build darwin arm64 "%OUT_DIR%\darwin-arm64\%APP_NAME%"
+call :cross_build darwin arm64 "%OUT_DIR%\darwin-arm64\%APP_NAME%" "-s -w%VER_LDFLAGS%"
 if errorlevel 1 goto :fail
 echo [DONE] All binaries written to %OUT_DIR%\
 goto :done
@@ -92,10 +109,11 @@ goto :done
 set "GOOS=%~1"
 set "GOARCH=%~2"
 set "TARGET=%~3"
+set "LDFLAGS=%~4"
 set "CGO_ENABLED=0"
 for %%F in ("%TARGET%") do if not exist "%%~dpF" mkdir "%%~dpF"
 echo   -^> %GOOS%/%GOARCH% : %TARGET%
-go build -trimpath -ldflags "-s -w" -o "%TARGET%" .
+go build -trimpath -ldflags "%LDFLAGS%" -o "%TARGET%" .
 if errorlevel 1 exit /b 1
 call :print_size "%TARGET%"
 exit /b 0
@@ -108,12 +126,18 @@ exit /b 0
 
 :do_dev
 if "%~1"=="" (
-    echo [DEV] Starting LANBeam...
+    echo [DEV] Starting LanBeam...
     go run .
 ) else (
     echo [DEV] Running: go run . %1 %2 %3 %4 %5 %6 %7 %8 %9
     go run . %1 %2 %3 %4 %5 %6 %7 %8 %9
 )
+if errorlevel 1 goto :fail
+goto :done
+
+:do_check
+echo [CHECK] Running scripts\check.ps1 ...
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 if errorlevel 1 goto :fail
 goto :done
 
@@ -149,9 +173,11 @@ goto :done
 :show_help
 echo Usage: build.bat [command] [args...]
 echo   (no args) Interactive menu (for double-clicking)
-echo   build     Build binary for current platform (%OUT_DIR%\%APP_NAME%.exe)
-echo   all       Cross-compile Win/Mac/Linux (amd64+arm64)
+echo   build     Build Windows GUI desktop binary (%OUT_DIR%\%APP_NAME%.exe)
+echo   cli       Build Windows console CLI binary (%OUT_DIR%\%APP_NAME%-cli.exe)
+echo   all       Cross-compile Win GUI/Mac/Linux (amd64+arm64)
 echo   dev [...] Run local dev server (default: go run .)
+echo   check     Run full gate check (scripts\check.ps1)
 echo   test      Run all tests
 echo   fmt       Format code (gofmt -w .)
 echo   clean     Remove %OUT_DIR%\ directory

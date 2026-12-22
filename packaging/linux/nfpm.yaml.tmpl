@@ -1,0 +1,30 @@
+name: lanbeam
+arch: __ARCH__
+platform: linux
+version: __VERSION__
+version_schema: semver
+maintainer: "BailiCode <https://github.com/bailicode/lan-beam>"
+description: "LanBeam - Lightweight zero-dependency LAN message and file transfer tool"
+homepage: "https://github.com/bailicode/lan-beam"
+license: "MIT"
+
+contents:
+  - src: __BINARY__
+    dst: /usr/bin/LanBeam
+    file_info:
+      mode: 0755
+  - src: /usr/bin/LanBeam
+    dst: /usr/bin/lanbeam
+    type: symlink
+  - src: packaging/linux/lanbeam.desktop
+    dst: /usr/share/applications/lanbeam.desktop
+    file_info:
+      mode: 0644
+  - src: internal/share/web/logo.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/lanbeam.svg
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/lanbeam/LICENSE
+    file_info:
+      mode: 0644

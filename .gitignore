@@ -1,5 +1,6 @@
 # Binaries & build output
 output/
+dist/
 *.exe
 *.exe~
 *.dll

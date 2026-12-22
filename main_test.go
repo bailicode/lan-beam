@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"testing"
+
+	"github.com/bailicode/lan-beam/internal/desktop"
 )
 
 func TestParseCLIArgsDefaults(t *testing.T) {
@@ -14,8 +16,8 @@ func TestParseCLIArgsDefaults(t *testing.T) {
 	if cfg.opts.RootDir != "." {
 		t.Fatalf("RootDir = %q, want .", cfg.opts.RootDir)
 	}
-	if cfg.opts.Port != 7000 {
-		t.Fatalf("Port = %d, want 7000", cfg.opts.Port)
+	if cfg.opts.Port != 7010 {
+		t.Fatalf("Port = %d, want 7010", cfg.opts.Port)
 	}
 	if cfg.opts.Host != "0.0.0.0" {
 		t.Fatalf("Host = %q, want 0.0.0.0", cfg.opts.Host)
@@ -55,5 +57,96 @@ func TestParseCLIArgsVersionAndMultipleDirs(t *testing.T) {
 	}
 	if _, err := parseCLIArgs([]string{"dir1", "dir2"}, &buf); err == nil {
 		t.Fatal("expected error when passing more than one directory")
+	}
+}
+
+func TestParseCLIArgsDesktopFlags(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs([]string{"--cli", "--tray", "--no-single-instance", "-p", "7100", "./share"}, &buf)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.cliMode || !cfg.startInTray || !cfg.noSingleInstance {
+		t.Fatalf("expected desktop flags set, got %+v", cfg)
+	}
+	if !cfg.explicit["port"] || !cfg.hasRootArg || cfg.opts.Port != 7100 || cfg.opts.RootDir != "./share" {
+		t.Fatalf("unexpected explicit tracking: %+v", cfg)
+	}
+}
+
+func TestParseAndMergePauseDirPreference(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs([]string{"--pause-dir"}, &buf)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.opts.DirPaused || !cfg.explicit["pause-dir"] {
+		t.Fatalf("expected --pause-dir parsed and marked explicit, got %+v", cfg)
+	}
+
+	// No root arg inherits prefs.DirPaused.
+	cfgNoArg, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsNoArg := mergeDesktopPrefs(cfgNoArg, desktop.Preferences{DirPaused: true})
+	if !optsNoArg.DirPaused {
+		t.Fatal("expected mergeDesktopPrefs to restore DirPaused when no root arg is given")
+	}
+
+	// Explicit root arg does not inherit prefs.DirPaused unless --pause-dir is passed.
+	cfgWithArg, err := parseCLIArgs([]string{"./share"}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsWithArg := mergeDesktopPrefs(cfgWithArg, desktop.Preferences{DirPaused: true})
+	if optsWithArg.DirPaused {
+		t.Fatal("expected explicit root arg to not inherit prefs.DirPaused")
+	}
+
+	// Explicit root arg with --pause-dir enables DirPaused.
+	cfgWithArgAndFlag, err := parseCLIArgs([]string{"--pause-dir", "./share"}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsWithArgAndFlag := mergeDesktopPrefs(cfgWithArgAndFlag, desktop.Preferences{DirPaused: false})
+	if !optsWithArgAndFlag.DirPaused {
+		t.Fatal("expected explicit --pause-dir to enable DirPaused")
+	}
+}
+
+func TestMergeDesktopPrefsUpgradesLegacyTitle(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := mergeDesktopPrefs(cfg, desktop.Preferences{Title: "百里工具箱-共享"})
+	if legacy.Title != "" {
+		t.Fatalf("expected legacy default title to be cleared for upgrade, got %q", legacy.Title)
+	}
+	custom := mergeDesktopPrefs(cfg, desktop.Preferences{Title: "Team Share"})
+	if custom.Title != "Team Share" {
+		t.Fatalf("expected custom title preserved, got %q", custom.Title)
+	}
+}
+
+func TestParseCLIArgsPortableAndVersion(t *testing.T) {
+	if appName != "LanBeam" {
+		t.Fatalf("appName = %q, want LanBeam", appName)
+	}
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs([]string{"--portable", "./share"}, &buf)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.portable {
+		t.Fatalf("expected cfg.portable=true, got %+v", cfg)
+	}
+	if !cfg.hasRootArg || cfg.opts.RootDir != "./share" {
+		t.Fatalf("expected --portable not to consume positional dir, got %+v", cfg)
+	}
+	if !cfg.explicit["portable"] {
+		t.Fatalf("expected explicit[portable]=true")
 	}
 }

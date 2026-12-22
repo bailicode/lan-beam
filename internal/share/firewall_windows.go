@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"syscall"
 	"time"
@@ -47,16 +48,33 @@ var (
 func DiagnoseLANFirewall(exePath string, port int) FirewallReport {
 	profCtx, profCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer profCancel()
-	profileOut, err := exec.CommandContext(profCtx, "netsh", "advfirewall", "show", "currentprofile").Output()
+	profCmd := exec.CommandContext(profCtx, "netsh", "advfirewall", "show", "currentprofile")
+	profCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	profileOut, err := profCmd.Output()
 	if err != nil {
 		return FirewallReport{}
+	}
+	profileStr := string(profileOut)
+	if profile, stateOn, _, _ := parseCurrentProfile(profileStr); !stateOn {
+		return FirewallReport{Blocked: false, Profile: profile}
 	}
 
 	rulesCtx, rulesCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer rulesCancel()
-	rulesOut, _ := exec.CommandContext(rulesCtx, "netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose").Output()
-
-	return AnalyzeWindowsFirewall(string(profileOut), string(rulesOut), exePath, port)
+	rulesCmd := exec.CommandContext(rulesCtx, "netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose")
+	rulesCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	stdout, err := rulesCmd.StdoutPipe()
+	if err != nil {
+		return AnalyzeWindowsFirewallReader(profileStr, nil, exePath, port)
+	}
+	if err := rulesCmd.Start(); err != nil {
+		return AnalyzeWindowsFirewallReader(profileStr, nil, exePath, port)
+	}
+	rep := AnalyzeWindowsFirewallReader(profileStr, stdout, exePath, port)
+	_, _ = io.Copy(io.Discard, stdout)
+	_ = stdout.Close()
+	_ = rulesCmd.Wait()
+	return rep
 }
 
 // ApplyFirewallAllow triggers a standard Windows UAC prompt ("runas") to clear any stale

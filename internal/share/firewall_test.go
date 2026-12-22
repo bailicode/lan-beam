@@ -200,3 +200,69 @@ To                         Action      From
 		t.Fatalf("expected inactive linux firewalls blocked=false, got %+v", rep)
 	}
 }
+
+func TestAnalyzeWindowsFirewallReaderParity(t *testing.T) {
+	profileOn := `
+Public Profile Settings:
+State                                 ON
+Firewall Policy                       BlockInbound,AllowOutbound
+InboundUserNotification               Disable
+`
+	profileZH := `
+公用配置文件 设置:
+状态                                  启用
+防火墙策略                            阻止入站,允许出站
+入站用户通知                          禁用
+`
+	profileOff := `
+Public Profile Settings:
+State                                 OFF
+Firewall Policy                       BlockInbound,AllowOutbound
+`
+	rulesMulti := `
+Rule Name:                            Other App
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Public
+Protocol:                             TCP
+LocalPort:                            9000
+Program:                              C:\Other\app.exe
+Action:                               Allow
+
+Rule Name:                            LanBeam Block
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Public
+Protocol:                             TCP
+LocalPort:                            Any
+Program:                              C:\Apps\lanbeam.exe
+Action:                               Block
+`
+	exe := `C:\Apps\lanbeam.exe`
+
+	cases := []struct {
+		name    string
+		profile string
+		rules   string
+	}{
+		{"english_explicit_block", profileOn, rulesMulti},
+		{"chinese_silent_block", profileZH, ""},
+		{"firewall_off_short_circuit", profileOff, rulesMulti},
+	}
+	for _, tc := range cases {
+		want := AnalyzeWindowsFirewall(tc.profile, tc.rules, exe, 7000)
+		got := AnalyzeWindowsFirewallReader(tc.profile, strings.NewReader(tc.rules), exe, 7000)
+		if got.Blocked != want.Blocked || got.Profile != want.Profile || got.SilentDrop != want.SilentDrop ||
+			got.ExplicitBlock != want.ExplicitBlock || got.BlockRuleName != want.BlockRuleName {
+			t.Errorf("%s mismatch: got %+v, want %+v", tc.name, got, want)
+		}
+	}
+
+	// Ensure Reader is not read at all when firewall is OFF.
+	offRep := AnalyzeWindowsFirewallReader(profileOff, nil, exe, 7000)
+	if offRep.Blocked {
+		t.Fatalf("expected Blocked=false when firewall is OFF with nil reader, got %+v", offRep)
+	}
+}

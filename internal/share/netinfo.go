@@ -175,7 +175,8 @@ func isAddrInUse(err error) bool {
 		strings.Contains(msg, "only one usage of each socket address")
 }
 
-// ListenWithFallback binds host:startPort and increments the port on address-in-use errors.
+// ListenWithFallback binds host:startPort, increments the port up to maxAttempts times on
+// address-in-use errors, and falls back to an OS-assigned random port if all attempts are occupied.
 func ListenWithFallback(host string, startPort int, maxAttempts int) (net.Listener, int, error) {
 	if startPort == 0 {
 		ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
@@ -202,7 +203,15 @@ func ListenWithFallback(host string, startPort int, maxAttempts int) (net.Listen
 			return nil, 0, err
 		}
 	}
-	return nil, 0, fmt.Errorf("could not bind port starting at %d: %w", startPort, lastErr)
+	// All sequential attempts were occupied (or overflowed 65535): fall back to a random free port.
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		if lastErr != nil {
+			return nil, 0, fmt.Errorf("could not bind port starting at %d (%w) or random fallback: %v", startPort, lastErr, err)
+		}
+		return nil, 0, fmt.Errorf("could not bind random fallback port starting at %d: %w", startPort, err)
+	}
+	return ln, ln.Addr().(*net.TCPAddr).Port, nil
 }
 
 // OpenBrowser launches the system default browser for url.

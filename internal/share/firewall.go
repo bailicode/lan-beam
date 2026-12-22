@@ -1,8 +1,10 @@
 package share
 
 import (
+	"bufio"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -32,12 +34,17 @@ type netshRule struct {
 
 // AnalyzeWindowsFirewall inspects `netsh advfirewall` outputs to detect silent or explicit inbound blocks.
 func AnalyzeWindowsFirewall(profileOut, rulesOut, exePath string, port int) FirewallReport {
+	return AnalyzeWindowsFirewallReader(profileOut, strings.NewReader(rulesOut), exePath, port)
+}
+
+// AnalyzeWindowsFirewallReader streams `netsh advfirewall firewall show rule` output line-by-line
+// to avoid materializing multi-megabyte rule dumps in memory during startup.
+func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exePath string, port int) FirewallReport {
 	profile, stateOn, blockInbound, silentDrop := parseCurrentProfile(profileOut)
 	if !stateOn {
 		return FirewallReport{Blocked: false, Profile: profile}
 	}
 
-	rules := parseNetshRules(rulesOut)
 	normExe := normalizeWinPath(exePath)
 
 	var (
@@ -46,21 +53,24 @@ func AnalyzeWindowsFirewall(profileOut, rulesOut, exePath string, port int) Fire
 		hasAllow         bool
 	)
 
-	for _, r := range rules {
+	evalRule := func(r *netshRule) {
+		if r == nil || (r.name == "" && r.program == "" && r.localPort == "") {
+			return
+		}
 		if !isYes(r.enabled) {
-			continue
+			return
 		}
 		if r.direction != "" && !isInbound(r.direction) {
-			continue
+			return
 		}
 		if !profileMatches(r.profiles, profile) {
-			continue
+			return
 		}
 		if !protocolMatchesTCP(r.protocol) {
-			continue
+			return
 		}
 		if !portMatches(r.localPort, port) {
-			continue
+			return
 		}
 
 		ruleProg := normalizeWinPath(r.program)
@@ -79,6 +89,59 @@ func AnalyzeWindowsFirewall(profileOut, rulesOut, exePath string, port int) Fire
 				hasAllow = true
 			}
 		}
+	}
+
+	if rulesReader != nil {
+		scanner := bufio.NewScanner(rulesReader)
+		scanner.Buffer(make([]byte, 4096), 256*1024)
+		var cur *netshRule
+		flush := func() {
+			evalRule(cur)
+			cur = nil
+		}
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				flush()
+				continue
+			}
+			if strings.HasPrefix(line, "---") {
+				continue
+			}
+			key, val, ok := splitNetshKV(line)
+			if !ok {
+				key, val, ok = splitProfileColumns(line)
+			}
+			if !ok {
+				continue
+			}
+			kl := strings.ToLower(key)
+			if kl == "rule name" || key == "规则名称" {
+				flush()
+				cur = &netshRule{name: val}
+				continue
+			}
+			if cur == nil {
+				continue
+			}
+			switch {
+			case kl == "enabled" || key == "已启用":
+				cur.enabled = val
+			case kl == "direction" || key == "方向":
+				cur.direction = val
+			case kl == "profiles" || key == "配置文件":
+				cur.profiles = val
+			case kl == "protocol" || key == "协议":
+				cur.protocol = val
+			case kl == "localport" || key == "本地端口":
+				cur.localPort = val
+			case kl == "program" || key == "程序":
+				cur.program = val
+			case kl == "action" || key == "操作":
+				cur.action = val
+			}
+		}
+		flush()
 	}
 
 	report := FirewallReport{

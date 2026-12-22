@@ -9,21 +9,36 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
 )
 
+const (
+	hostPausedMessage  = "宿主机已暂停局域网共享"
+	hostResumedMessage = "宿主机已恢复局域网共享"
+)
+
 // Server serves the LANBeam web UI, REST APIs, and SSE event stream.
 type Server struct {
-	opts     Options
-	auth     *Authenticator
-	hub      *Hub
-	store    *MessageStore
-	urlsMu   sync.RWMutex
-	urls     []AddressInfo
-	fwMu     sync.RWMutex
-	fwReport FirewallReport
+	opts            Options
+	auth            *Authenticator
+	hub             *Hub
+	store           *MessageStore
+	accessLogs      *AccessLogStore
+	urlsMu          sync.RWMutex
+	urls            []AddressInfo
+	fwMu            sync.RWMutex
+	fwReport        FirewallReport
+	hooksMu         sync.RWMutex
+	hostChecker     func(*http.Request) bool
+	pausedFn        func() bool
+	dirPausedFn     func() bool
+	streamFoldersMu sync.Mutex
+	streamFolders   map[string]time.Time
+	qrCacheMu       sync.RWMutex
+	qrCache         map[string]string
 }
 
 // NewServer initializes a Server from opts.
@@ -40,10 +55,13 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		opts:  opts,
-		auth:  auth,
-		hub:   NewHub(),
-		store: store,
+		opts:          opts,
+		auth:          auth,
+		hub:           NewHub(),
+		store:         store,
+		accessLogs:    NewAccessLogStore(),
+		streamFolders: make(map[string]time.Time),
+		qrCache:       make(map[string]string),
 	}, nil
 }
 
@@ -80,6 +98,183 @@ func (s *Server) getFirewallReport() FirewallReport {
 	return s.fwReport
 }
 
+// SetHostHooks configures optional host-mode authorization and pause status callbacks.
+func (s *Server) SetHostHooks(hostChecker func(*http.Request) bool, pausedFn func() bool) {
+	s.hooksMu.Lock()
+	s.hostChecker = hostChecker
+	s.pausedFn = pausedFn
+	s.hooksMu.Unlock()
+}
+
+// SetDirPausedHook configures an optional callback reporting whether shared directory access is independently paused.
+func (s *Server) SetDirPausedHook(dirPausedFn func() bool) {
+	s.hooksMu.Lock()
+	s.dirPausedFn = dirPausedFn
+	s.hooksMu.Unlock()
+}
+
+func (s *Server) isHostRequest(r *http.Request) bool {
+	s.hooksMu.RLock()
+	fn := s.hostChecker
+	s.hooksMu.RUnlock()
+	return fn != nil && fn(r)
+}
+
+func (s *Server) isPaused() bool {
+	s.hooksMu.RLock()
+	fn := s.pausedFn
+	s.hooksMu.RUnlock()
+	return fn != nil && fn()
+}
+
+func (s *Server) isDirPaused() bool {
+	s.hooksMu.RLock()
+	fn := s.dirPausedFn
+	s.hooksMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return s.opts.DirPaused
+}
+
+func (s *Server) isDirBlockedForRequest(r *http.Request) bool {
+	return s.isDirPaused() && !s.isHostRequest(r)
+}
+
+func normalizeStreamFolderKey(cleanRel string) string {
+	k := strings.Trim(path.Clean(strings.ReplaceAll(cleanRel, "\\", "/")), "/")
+	if k == "." {
+		return ""
+	}
+	return k
+}
+
+func (s *Server) registerStreamFolder(cleanRel string) {
+	key := normalizeStreamFolderKey(cleanRel)
+	if key == "" {
+		return
+	}
+	now := time.Now()
+	s.streamFoldersMu.Lock()
+	defer s.streamFoldersMu.Unlock()
+	for k, ts := range s.streamFolders {
+		if now.Sub(ts) > 24*time.Hour {
+			delete(s.streamFolders, k)
+		}
+	}
+	s.streamFolders[key] = now
+}
+
+func (s *Server) isActiveStreamFolder(cleanRel string) bool {
+	key := normalizeStreamFolderKey(cleanRel)
+	if key == "" {
+		return false
+	}
+	s.streamFoldersMu.Lock()
+	defer s.streamFoldersMu.Unlock()
+	_, ok := s.streamFolders[key]
+	return ok
+}
+
+func (s *Server) isActiveStreamFolderChild(cleanRel string) bool {
+	key := normalizeStreamFolderKey(cleanRel)
+	if key == "" {
+		return false
+	}
+	s.streamFoldersMu.Lock()
+	defer s.streamFoldersMu.Unlock()
+	for root := range s.streamFolders {
+		if strings.HasPrefix(key, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) unregisterStreamFolder(cleanRel string) {
+	key := normalizeStreamFolderKey(cleanRel)
+	if key == "" {
+		return
+	}
+	s.streamFoldersMu.Lock()
+	delete(s.streamFolders, key)
+	s.streamFoldersMu.Unlock()
+}
+
+func (s *Server) isStreamAccessiblePath(cleanRel string) bool {
+	return s.store.AllowsPath(cleanRel)
+}
+
+// Broadcast sends an SSE event to all connected clients.
+func (s *Server) Broadcast(event string, payload any) {
+	s.hub.Broadcast(event, payload)
+}
+
+// NotifyPausedAndDisconnectRemote notifies all connected clients that sharing is paused
+// and cleanly disconnects remote SSE clients while keeping host clients and the hub alive.
+func (s *Server) NotifyPausedAndDisconnectRemote(dirPaused bool) {
+	s.hub.BroadcastAndDisconnectRemote("host.status", map[string]any{
+		"paused":    true,
+		"dirPaused": dirPaused,
+		"message":   hostPausedMessage,
+	})
+}
+
+// AccessLogSnapshot returns the current in-memory file access logs and cumulative per-path stats.
+func (s *Server) AccessLogSnapshot() AccessLogSnapshot {
+	if s.accessLogs == nil {
+		return AccessLogSnapshot{Logs: []AccessLogEntry{}, Stats: map[string]FileAccessStats{}}
+	}
+	return s.accessLogs.Snapshot()
+}
+
+// ClearAccessLogs empties the in-memory file access logs and notifies authorized host clients.
+func (s *Server) ClearAccessLogs() {
+	if s.accessLogs == nil {
+		return
+	}
+	s.accessLogs.Clear()
+	s.hub.BroadcastHostOnly("host.access.cleared", map[string]any{})
+}
+
+// BroadcastHostUIAction pushes a UI navigation command exclusively to authorized host clients.
+func (s *Server) BroadcastHostUIAction(action string) {
+	s.hub.BroadcastHostOnly("host.ui", map[string]any{"action": action})
+}
+
+func (s *Server) recordFileAccess(r *http.Request, action AccessAction, relPath string, paths []string, name string, size int64) {
+	if r == nil || s.accessLogs == nil {
+		return
+	}
+	if s.isHostRequest(r) || isLoopbackRequest(r) {
+		return
+	}
+	peerIP := clientIP(r)
+	peerName := s.hub.PeerNameByIP(peerIP)
+	hasRange := strings.TrimSpace(r.Header.Get("Range")) != ""
+	entry, affected, recorded := s.accessLogs.Record(AccessLogEntry{
+		Action:   action,
+		Path:     relPath,
+		Paths:    paths,
+		Name:     name,
+		Size:     size,
+		PeerIP:   peerIP,
+		PeerName: peerName,
+	}, hasRange)
+	if !recorded {
+		return
+	}
+	s.hub.BroadcastHostOnly("host.access", map[string]any{
+		"entry":         entry,
+		"affectedStats": affected,
+	})
+}
+
+// CloseHub disconnects all active SSE subscribers.
+func (s *Server) CloseHub() {
+	s.hub.Close()
+}
+
 // Handler builds the HTTP router.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -92,7 +287,7 @@ func (s *Server) Handler() http.Handler {
 	// Protected endpoints
 	protect := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if !s.auth.IsAuthenticated(r) {
+			if !s.isHostRequest(r) && !s.auth.IsAuthenticated(r) {
 				writeJSONError(w, http.StatusUnauthorized, "PIN authentication required")
 				return
 			}
@@ -198,11 +393,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, urls []AddressInfo)
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	authenticated := s.auth.IsAuthenticated(r)
+	hostMode := s.isHostRequest(r)
+	authenticated := hostMode || s.auth.IsAuthenticated(r)
 	info := map[string]any{
 		"title":         s.opts.Title,
 		"version":       s.opts.Version,
 		"readOnly":      s.opts.ReadOnly,
+		"paused":        s.isPaused(),
+		"dirPaused":     s.isDirPaused(),
 		"allowDelete":   s.opts.AllowDelete,
 		"persist":       s.opts.Persist,
 		"inboxDir":      s.opts.InboxDir,
@@ -212,6 +410,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	if authenticated {
 		info["urls"] = s.getURLs()
 		info["firewall"] = s.getFirewallReport()
+	}
+	if hostMode {
+		info["hostMode"] = true
+		info["rootDir"] = s.opts.RootDir
 	}
 	writeJSON(w, http.StatusOK, info)
 }
@@ -257,14 +459,41 @@ func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {
 			target = "http://" + r.Host
 		}
 	}
-	qr, err := EncodeQR(target)
+	svg, err := s.cachedQRSVG(target)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, qr.RenderSVG())
+	_, _ = io.WriteString(w, svg)
+}
+
+func (s *Server) cachedQRSVG(target string) (string, error) {
+	s.qrCacheMu.RLock()
+	if s.qrCache != nil {
+		if svg, ok := s.qrCache[target]; ok {
+			s.qrCacheMu.RUnlock()
+			return svg, nil
+		}
+	}
+	s.qrCacheMu.RUnlock()
+
+	qr, err := EncodeQR(target)
+	if err != nil {
+		return "", err
+	}
+	svg := qr.RenderSVG()
+
+	s.qrCacheMu.Lock()
+	if s.qrCache == nil {
+		s.qrCache = make(map[string]string)
+	} else if len(s.qrCache) >= 16 {
+		clear(s.qrCache)
+	}
+	s.qrCache[target] = svg
+	s.qrCacheMu.Unlock()
+	return svg, nil
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +507,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		name = name[:64]
 	}
 
-	client := s.hub.Register(name, clientIP(r))
+	client := s.hub.RegisterWithRole(name, clientIP(r), s.isHostRequest(r))
 	defer func() {
 		s.hub.Unregister(client.Info.ID)
 		s.hub.Broadcast("peers", s.hub.Peers())
@@ -288,6 +517,18 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+
+	// Close any race where a remote SSE request enters handleEvents as the host pauses sharing.
+	if s.isPaused() && !isLoopbackRequest(r) {
+		pausePayload, _ := json.Marshal(map[string]any{
+			"paused":    true,
+			"dirPaused": s.isDirPaused(),
+			"message":   hostPausedMessage,
+		})
+		_, _ = fmt.Fprintf(w, "event: host.status\ndata: %s\n\n", pausePayload)
+		flusher.Flush()
+		return
+	}
 
 	// Send initial connection payload directly to this client
 	initPayload, _ := json.Marshal(map[string]any{

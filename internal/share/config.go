@@ -8,16 +8,20 @@ import (
 )
 
 // DefaultPort is the default listening port for LANBeam.
-const DefaultPort = 7000
+const DefaultPort = 7010
+
+// DefaultPortFallbackAttempts is the number of sequential port attempts before falling back to a random port.
+const DefaultPortFallbackAttempts = 3
 
 // Options configures a LANBeam server instance.
 type Options struct {
 	RootDir     string // Shared root directory (defaults to ".")
 	Host        string // Bind address (defaults to "0.0.0.0")
-	Port        int    // Starting port (defaults to 7000; 0 = random)
+	Port        int    // Starting port (defaults to 7010; 0 = random)
 	InboxDir    string // Relative subdir for stream uploads (defaults to "received"; "." or "" = root)
 	PIN         string // Optional access PIN
 	ReadOnly    bool   // Disables all writes (messages, uploads, mkdir, delete)
+	DirPaused   bool   // Independently pause shared directory access while keeping live stream active
 	AllowDelete bool   // Allows physical deletion of host files/dirs under RootDir
 	Persist     bool   // Persist stream history to <RootDir>/.lanbeam/history.json
 	Title       string // Optional custom page title
@@ -68,7 +72,7 @@ func (o *Options) Normalize() error {
 	}
 
 	if strings.TrimSpace(o.Title) == "" {
-		o.Title = "百里工具箱-共享"
+		o.Title = "LanBeam · 局域网快传"
 	}
 
 	if o.ReadOnly {

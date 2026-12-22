@@ -3,16 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>百里工具箱-共享</title>
+  <title>LanBeam · 局域网快传</title>
   <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <link rel="alternate icon" type="image/x-icon" href="favicon.ico" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <!-- PIN Auth Overlay -->
   <div id="auth-screen" class="auth-screen hidden">
     <div class="auth-card">
-      <img src="logo.svg" alt="百里工具箱-共享" class="auth-logo" />
-      <h1 id="auth-title">百里工具箱-共享</h1>
+      <img src="logo.svg" alt="LanBeam · 局域网快传" class="auth-logo" />
+      <h1 id="auth-title">LanBeam · 局域网快传</h1>
       <p class="auth-subtitle">当前局域网分享已开启口令保护，请输入访问口令</p>
       <form id="auth-form" autocomplete="off">
         <input id="auth-pin-input" type="password" inputmode="text" placeholder="输入口令 (PIN)" required />
@@ -22,14 +23,26 @@
     </div>
   </div>
 
+  <!-- Host Paused Overlay (remote LAN clients) -->
+  <div id="paused-screen" class="paused-screen hidden" role="status" aria-live="polite">
+    <div class="paused-card">
+      <img src="logo.svg" alt="LanBeam · 局域网快传" class="auth-logo" />
+      <div class="paused-badge"><span class="paused-dot"></span><span>共享已暂停</span></div>
+      <h1 id="paused-title">LanBeam · 局域网快传</h1>
+      <p id="paused-message" class="auth-subtitle">宿主机当前已暂停局域网共享，请稍后再试或联系对方恢复共享。</p>
+      <p id="paused-status-text" class="paused-status-text">等待宿主机恢复共享，恢复后将自动重新连接…</p>
+      <button id="paused-retry-btn" type="button" class="btn btn-primary btn-full">立即刷新检查</button>
+    </div>
+  </div>
+
   <!-- Main App -->
   <div id="app" class="app hidden">
     <!-- Header -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
-          <img src="logo.svg" alt="百里工具箱-共享" class="brand-logo" />
-          <span id="app-title" class="brand-title">百里工具箱-共享</span>
+          <img src="logo.svg" alt="LanBeam · 局域网快传" class="brand-logo" />
+          <span id="app-title" class="brand-title">LanBeam · 局域网快传</span>
         </div>
         <div id="mode-badges" class="badges"></div>
       </div>
@@ -51,6 +64,7 @@
         </button>
 
         <button id="theme-btn" class="icon-btn" title="切换浅色 / 深色主题" aria-label="切换主题">🌓</button>
+        <button id="about-btn" class="icon-btn" title="关于 LanBeam" aria-label="关于 LanBeam">ⓘ</button>
         <button id="logout-btn" class="icon-btn hidden" title="退出口令登录" aria-label="退出登录">⏏</button>
       </div>
     </header>
@@ -59,6 +73,34 @@
     <div id="peers-popover" class="popover hidden">
       <div class="popover-title">当前在线终端</div>
       <ul id="peers-list" class="peers-list"></ul>
+    </div>
+
+    <!-- Local Host Control Bar (hidden for remote LAN browsers) -->
+    <div id="host-bar" class="host-bar hidden">
+      <div class="host-bar-left">
+        <span id="host-state-pill" class="host-state-pill">
+          <span class="status-dot"></span>
+          <span id="host-state-text">共享中</span>
+        </span>
+        <span class="host-dir-label" title="当前共享根目录">
+          <span aria-hidden="true">📂</span>
+          <span id="host-root-dir" class="truncate">-</span>
+        </span>
+      </div>
+      <div class="host-bar-actions">
+        <button id="host-fw-btn" class="btn btn-xs btn-warning hidden" title="检测到防火墙拦截入站，点击申请管理员权限放行">⚠ 防火墙拦截 · 一键放行</button>
+        <button id="host-pick-dir-btn" class="btn btn-xs btn-secondary">更换目录</button>
+        <button id="host-open-dir-btn" class="btn btn-xs btn-secondary">打开目录</button>
+        <button id="host-dir-pause-btn" class="btn btn-xs btn-secondary" title="独立暂停或恢复共享目录，不影响实时收发流">暂停目录</button>
+        <button id="host-pause-btn" class="btn btn-xs btn-secondary" title="暂停或恢复整个局域网服务（含实时收发流与共享目录）">暂停全部</button>
+        <button id="host-access-btn" class="btn btn-xs btn-secondary" title="查看远端设备对共享文件的预览与下载动态">
+          <span>访问动态</span>
+          <span id="host-access-badge" class="host-access-badge hidden">0</span>
+        </button>
+        <button id="host-settings-btn" class="btn btn-xs btn-secondary">服务设置</button>
+        <button id="host-browser-btn" class="btn btn-xs btn-secondary">浏览器打开</button>
+        <button id="host-qr-toggle-btn" class="btn btn-xs btn-primary">收起二维码</button>
+      </div>
     </div>
 
     <!-- Mobile Tab Switcher -->
@@ -105,10 +147,10 @@
             <button id="btn-pick-files" class="tool-btn" title="选择任意文件或软件安装包">📎 文件</button>
             <button id="btn-pick-images" class="tool-btn" title="选择或拍摄图片">🖼 图片</button>
             <button id="btn-pick-folder" class="tool-btn" title="选择并上传整个目录">📁 文件夹</button>
-            <span class="composer-hint hide-xs">Ctrl+V 贴截图 · Ctrl+Enter 发送</span>
+            <span class="composer-hint hide-xs">Ctrl+V 贴截图 · Enter 发送 · Shift+Enter 换行</span>
           </div>
           <div class="composer-input-row">
-            <textarea id="msg-input" rows="2" placeholder="输入文字、链接或代码片段..."></textarea>
+            <textarea id="msg-input" rows="2" enterkeyhint="send" placeholder="输入文字、链接或代码片段..."></textarea>
             <button id="btn-send" class="btn btn-primary send-btn">发送</button>
           </div>
         </div>
@@ -119,9 +161,11 @@
         <div class="pane-header">
           <div class="pane-title-wrap">
             <h2 class="pane-title">共享目录</h2>
+            <span id="dir-paused-tag" class="badge badge-warn hidden">已暂停</span>
             <span id="dir-stats" class="pane-sub">0 个项目</span>
           </div>
           <div class="pane-actions">
+            <button id="pane-dir-pause-btn" class="btn btn-xs btn-secondary hidden" title="独立暂停或恢复共享目录，不影响实时收发流">暂停共享</button>
             <button id="btn-refresh-files" class="icon-btn" title="刷新目录">↻</button>
             <button class="icon-btn expand-btn" data-expand="files" title="展开 / 还原此栏">⤢</button>
           </div>
@@ -131,7 +175,12 @@
           <div class="drop-mask-inner">松开以上传到当前浏览目录</div>
         </div>
 
-        <div class="files-controls">
+        <div id="dir-host-paused-banner" class="dir-paused-banner hidden">
+          <span>⏸ 共享目录已暂停对外共享（下方仅本机预览），左侧「实时收发流」正常运行</span>
+          <button id="btn-resume-dir-inline" class="btn btn-xs btn-primary">开启目录共享</button>
+        </div>
+
+        <div id="files-controls" class="files-controls">
           <nav id="breadcrumbs" class="breadcrumbs" aria-label="目录路径"></nav>
           <div class="files-filter-row">
             <input id="file-search" type="search" class="search-input" placeholder="筛选当前目录..." />
@@ -160,7 +209,7 @@
           </div>
         </div>
 
-        <div class="files-table-wrap">
+        <div id="files-table-wrap" class="files-table-wrap">
           <div class="files-list-header">
             <label class="chk-wrap"><input id="chk-select-all" type="checkbox" aria-label="全选" /></label>
             <span class="col-name">名称</span>
@@ -175,7 +224,40 @@
             <p class="empty-desc">可将文件或整个文件夹拖入此处上传</p>
           </div>
         </div>
+
+        <div id="files-paused-state" class="empty-state hidden">
+          <div class="empty-icon" aria-hidden="true">⏸</div>
+          <p class="empty-title">宿主机已暂停共享目录</p>
+          <p class="empty-desc">共享目录的浏览、上传与下载已暂停，左侧「实时收发流」仍可正常互传文字、图片、文件与文件夹</p>
+        </div>
       </section>
+
+      <!-- Pane 3: Persistent Local Host QR Panel (hidden for remote LAN browsers) -->
+      <aside id="host-qr-panel" class="pane host-qr-panel hidden" aria-label="手机扫码直连">
+        <div class="pane-header">
+          <div class="pane-title-wrap">
+            <h2 class="pane-title">手机扫码直连</h2>
+          </div>
+          <div class="pane-actions">
+            <button id="host-qr-refresh-btn" class="icon-btn" title="刷新局域网地址与防火墙状态">↻</button>
+          </div>
+        </div>
+        <div class="host-qr-body">
+          <div id="host-qr-svg-wrap" class="host-qr-svg-wrap"></div>
+          <p class="host-qr-tip">手机与电脑连同一 Wi-Fi，扫码即可互传文件与消息</p>
+          <select id="host-qr-url-select" class="select-full"></select>
+          <div class="url-copy-row">
+            <input id="host-qr-url-input" type="text" readonly />
+            <button id="host-btn-copy-url" class="btn btn-primary btn-sm">复制</button>
+          </div>
+          <div id="host-pin-box" class="host-pin-box hidden">
+            <span>访问口令：</span>
+            <code id="host-pin-value">••••</code>
+            <button id="host-pin-toggle-btn" class="btn btn-xs btn-ghost">显示</button>
+          </div>
+          <div id="host-qr-fw-note" class="host-qr-fw-note hidden"></div>
+        </div>
+      </aside>
     </main>
   </div>
 
@@ -274,6 +356,104 @@
           <button id="dialog-confirm-btn" type="submit" class="btn btn-primary btn-sm">确定</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Host Settings Modal (local host only) -->
+  <div id="host-settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="host-settings-title">
+    <div class="modal-backdrop" data-close-modal="host-settings-modal"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="host-settings-title">服务设置</h3>
+        <button class="icon-btn" data-close-modal="host-settings-modal" aria-label="关闭">✕</button>
+      </div>
+      <form id="host-settings-form" class="modal-body host-settings-form">
+        <label class="field">
+          <span>监听端口（改端口后自动切换）</span>
+          <input id="hs-port" type="number" min="0" max="65535" required />
+        </label>
+        <label class="field">
+          <span>收件目录（留空或 . 表示存根目录）</span>
+          <input id="hs-inbox" type="text" placeholder="received" />
+        </label>
+        <label class="field">
+          <span>访问口令 PIN（留空则免密直连）</span>
+          <input id="hs-pin" type="text" autocomplete="off" placeholder="留空不设口令" />
+        </label>
+        <label class="check-field">
+          <input id="hs-readonly" type="checkbox" />
+          <span>只读模式（禁止远端上传/发消息/新建目录）</span>
+        </label>
+        <label class="check-field">
+          <input id="hs-allow-delete" type="checkbox" />
+          <span>允许远端物理删除共享目录内文件</span>
+        </label>
+        <label class="check-field">
+          <input id="hs-persist" type="checkbox" />
+          <span>持久化实时消息历史到 .lanbeam/history.json</span>
+        </label>
+        <div class="dialog-footer">
+          <button type="button" class="btn btn-secondary btn-sm" data-close-modal="host-settings-modal">取消</button>
+          <button type="submit" class="btn btn-primary btn-sm">保存并生效</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Host Access Logs Modal (local host only) -->
+  <div id="host-access-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="host-access-title">
+    <div class="modal-backdrop" data-close-modal="host-access-modal"></div>
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <div class="preview-title-wrap">
+          <h3 id="host-access-title">文件访问动态</h3>
+          <span id="host-access-summary" class="preview-meta">共 0 条记录</span>
+        </div>
+        <div class="modal-header-actions">
+          <button id="host-access-clear-btn" type="button" class="btn btn-xs btn-ghost">清空记录</button>
+          <button class="icon-btn" data-close-modal="host-access-modal" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div class="access-filter-bar" role="tablist" aria-label="筛选访问类型">
+        <button type="button" class="btn btn-xs btn-primary access-filter-btn active" data-access-filter="all">全部</button>
+        <button type="button" class="btn btn-xs btn-ghost access-filter-btn" data-access-filter="download">下载 / 打包</button>
+        <button type="button" class="btn btn-xs btn-ghost access-filter-btn" data-access-filter="preview">预览</button>
+      </div>
+      <div id="host-access-list" class="modal-body access-list"></div>
+    </div>
+  </div>
+
+  <!-- About Modal -->
+  <div id="about-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+    <div class="modal-backdrop" data-close-modal="about-modal"></div>
+    <div class="modal-card modal-sm about-card">
+      <div class="modal-header">
+        <h3 id="about-modal-title">关于</h3>
+        <button class="icon-btn" data-close-modal="about-modal" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body about-body">
+        <img src="logo.svg" alt="LanBeam" class="about-logo" />
+        <h4 id="about-app-name" class="about-name">LanBeam · 局域网快传</h4>
+        <div class="about-version-row">
+          <span id="about-version" class="badge badge-info">v1.1.0</span>
+          <span class="badge about-license-badge">MIT License</span>
+        </div>
+        <p class="about-desc">极轻、零依赖、离线可用的局域网消息与文件/目录双向收发工具。</p>
+        <p class="about-privacy">🔒 纯局域网直连，不上传云端，零数据收集</p>
+        <div class="about-author"><strong>Developed by BailiCode</strong></div>
+        <div class="about-links">
+          <a class="about-link-item" data-external-link="1" href="https://github.com/bailicode/lan-beam" target="_blank" rel="noopener noreferrer">
+            <span class="about-link-label">GitHub</span>
+            <span class="about-link-sub">github.com/bailicode/lan-beam ↗</span>
+          </a>
+        </div>
+        <div class="about-quick-actions">
+          <a class="btn btn-xs btn-secondary" data-external-link="1" href="https://github.com/bailicode/lan-beam/releases" target="_blank" rel="noopener noreferrer">检查更新</a>
+          <a class="btn btn-xs btn-secondary" data-external-link="1" href="https://github.com/bailicode/lan-beam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+          <button id="about-copy-info-btn" type="button" class="btn btn-xs btn-secondary">复制版本信息</button>
+        </div>
+        <div class="about-footer">© 2026 BailiCode · MIT License</div>
+      </div>
     </div>
   </div>
 

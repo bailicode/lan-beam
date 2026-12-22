@@ -1,6 +1,11 @@
 (() => {
   'use strict';
 
+  const MOBILE_BREAKPOINT = 900;
+  function isMobileViewport() {
+    return window.innerWidth < MOBILE_BREAKPOINT;
+  }
+
   // ---- State ----
   const state = {
     info: null,
@@ -22,6 +27,21 @@
     lightboxIndex: -1,
     previewCopyText: '',
     dragDepth: 0,
+    hostStatus: null,
+    hostQrCollapsed: localStorage.getItem('lanbeam_host_qr_collapsed') === '1',
+    hostPinVisible: false,
+    pausedPollTimer: null,
+    isPausedOverlay: false,
+    pausedProbeInFlight: false,
+    lastPausedProbeAt: 0,
+    accessLogs: [],
+    accessStats: {},
+    unreadAccessCount: 0,
+    accessFilter: 'all',
+    lastDirTotals: { dirs: 0, files: 0 },
+    lastTransferRenderAt: 0,
+    transferRenderTimer: null,
+    lastHostQRUrl: '',
   };
 
   // ---- Helpers ----
@@ -114,6 +134,15 @@
     }
   }
 
+  function isHostPausedError(status, data) {
+    return status === 503 && !!(data && (data.code === 'HOST_PAUSED' || data.paused === true));
+  }
+
+  function shouldSendOnKeydown(ev, composing) {
+    if (!ev || ev.isComposing || composing || ev.keyCode === 229) return false;
+    return ev.key === 'Enter' && !ev.shiftKey && !ev.altKey;
+  }
+
   async function apiFetch(url, opts = {}) {
     const res = await fetch(url, opts);
     if (res.status === 401) {
@@ -123,6 +152,14 @@
     const ct = res.headers.get('Content-Type') || '';
     const data = ct.includes('application/json') ? await res.json() : await res.text();
     if (!res.ok) {
+      if (isHostPausedError(res.status, data)) {
+        if (!(state.info && state.info.hostMode)) {
+          showPausedScreen(data.error);
+        }
+        const err = new Error(data.error || '宿主机已暂停局域网共享');
+        err.code = 'HOST_PAUSED';
+        throw err;
+      }
       const msg = (data && data.error) ? data.error : `请求失败 (${res.status})`;
       throw new Error(msg);
     }
@@ -239,6 +276,7 @@
 
   // ---- Auth & Bootstrap ----
   function showAuthScreen() {
+    hidePausedScreen();
     $('app').classList.add('hidden');
     $('auth-screen').classList.remove('hidden');
     if (state.eventSource) {
@@ -248,13 +286,105 @@
     setTimeout(() => $('auth-pin-input').focus(), 20);
   }
 
+  function showPausedScreen(message) {
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+    state.isPausedOverlay = true;
+    $('app').classList.add('hidden');
+    $('auth-screen').classList.add('hidden');
+    $('qr-modal').classList.add('hidden');
+    releasePreviewMedia();
+    $('preview-modal').classList.add('hidden');
+    $('dialog-modal').classList.add('hidden');
+    $('peers-popover').classList.add('hidden');
+    $('paused-title').textContent = (state.info && state.info.title) || 'LanBeam · 局域网快传';
+    $('paused-message').textContent = message || '宿主机当前已暂停局域网共享，请稍后再试或联系对方恢复共享。';
+    $('paused-status-text').textContent = '等待宿主机恢复共享，恢复后将自动重新连接…';
+    $('paused-screen').classList.remove('hidden');
+    if (state.pausedPollTimer) clearInterval(state.pausedPollTimer);
+    state.pausedPollTimer = setInterval(() => checkHostResumed(false), 3000);
+  }
+
+  function hidePausedScreen() {
+    if (state.pausedPollTimer) {
+      clearInterval(state.pausedPollTimer);
+      state.pausedPollTimer = null;
+    }
+    state.isPausedOverlay = false;
+    $('paused-screen').classList.add('hidden');
+  }
+
+  async function checkHostResumed(manual) {
+    const btn = $('paused-retry-btn');
+    if (manual) btn.disabled = true;
+    try {
+      const res = await fetch('/api/info', { cache: 'no-store' });
+      const data = res.ok ? await res.json() : null;
+      if (data && data.paused === false) {
+        hidePausedScreen();
+        toast('宿主机已恢复局域网共享，已自动重连', 'success');
+        await bootstrap();
+        return;
+      }
+      if (manual) {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        $('paused-status-text').textContent = `宿主机仍处于暂停状态（${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} 检查），请稍后再试`;
+        toast('宿主机仍处于暂停状态，请稍后再试', 'warning');
+      }
+    } catch {
+      if (manual) {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        $('paused-status-text').textContent = `暂无法连接宿主机（${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} 检查），正在继续等待…`;
+        toast('暂无法连接宿主机，正在继续等待', 'warning');
+      }
+    } finally {
+      if (manual) btn.disabled = false;
+    }
+  }
+
+  async function probePausedOnError() {
+    if (state.info && state.info.hostMode) return;
+    if (state.isPausedOverlay || state.pausedProbeInFlight) return;
+    const now = Date.now();
+    if (now - state.lastPausedProbeAt < 2000) return;
+    state.lastPausedProbeAt = now;
+    state.pausedProbeInFlight = true;
+    try {
+      const res = await fetch('/api/info', { cache: 'no-store' });
+      if (!res.ok) return;
+      const info = await res.json();
+      if (info && info.paused) {
+        toast(info.message || '宿主机已暂停局域网共享', 'warning');
+        showPausedScreen(info.message);
+      }
+    } catch {
+      // Ignore transient network errors during SSE reconnect
+    } finally {
+      state.pausedProbeInFlight = false;
+    }
+  }
+
   async function bootstrap() {
     try {
-      const info = await fetch('/api/info').then((r) => r.json());
+      const info = await fetch('/api/info', { cache: 'no-store' }).then((r) => r.json());
       state.info = info;
-      document.title = info.title || '百里工具箱-共享';
-      $('auth-title').textContent = info.title || '百里工具箱-共享';
-      $('app-title').textContent = info.title || '百里工具箱-共享';
+      const title = info.title || 'LanBeam · 局域网快传';
+      document.title = title;
+      $('auth-title').textContent = title;
+      $('app-title').textContent = title;
+      $('paused-title').textContent = title;
+      const verEl = $('about-version');
+      if (verEl && info.version) verEl.textContent = `v${info.version}`;
+
+      if (info.paused && !info.hostMode) {
+        showPausedScreen(info.message);
+        return;
+      }
+      hidePausedScreen();
 
       if (info.authRequired && !info.authenticated) {
         showAuthScreen();
@@ -265,10 +395,54 @@
       $('app').classList.remove('hidden');
       applyModeUI(info);
 
-      await Promise.all([loadMessages(), loadFiles('')]);
+      await Promise.all([
+        loadMessages(),
+        isDirInteractionBlocked() ? Promise.resolve() : loadFiles(''),
+      ]);
+      if (info.hostMode) {
+        await Promise.all([loadHostStatus(), loadHostAccessLogs()]);
+      }
       connectSSE();
+      if (window.location.hash === '#about') {
+        openAboutModal();
+        try {
+          history.replaceState(null, '', window.location.pathname);
+        } catch {}
+      }
     } catch (err) {
       toast('连接服务失败: ' + err.message, 'error');
+    }
+  }
+
+  function isDirInteractionBlocked() {
+    return !!(state.info && state.info.dirPaused && !state.info.hostMode);
+  }
+
+  function applyDirPausedUI() {
+    const info = state.info || {};
+    const dirPaused = !!info.dirPaused;
+    const isHost = !!info.hostMode;
+    const remoteBlocked = dirPaused && !isHost;
+
+    $('dir-paused-tag').classList.toggle('hidden', !dirPaused);
+
+    const paneBtn = $('pane-dir-pause-btn');
+    if (isHost) {
+      paneBtn.classList.remove('hidden');
+      paneBtn.textContent = dirPaused ? '恢复目录共享' : '暂停目录共享';
+      paneBtn.className = `btn btn-xs ${dirPaused ? 'btn-primary' : 'btn-secondary'}`;
+      $('dir-host-paused-banner').classList.toggle('hidden', !dirPaused);
+    } else {
+      paneBtn.classList.add('hidden');
+      $('dir-host-paused-banner').classList.add('hidden');
+    }
+
+    $('files-controls').classList.toggle('hidden', remoteBlocked);
+    $('files-table-wrap').classList.toggle('hidden', remoteBlocked);
+    $('btn-refresh-files').classList.toggle('hidden', remoteBlocked);
+    $('files-paused-state').classList.toggle('hidden', !remoteBlocked);
+    if (remoteBlocked) {
+      $('dir-stats').textContent = '已暂停';
     }
   }
 
@@ -276,10 +450,11 @@
     const badges = $('mode-badges');
     badges.innerHTML = '';
     if (info.readOnly) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: '只读模式' }));
+    if (info.dirPaused) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: '目录已暂停' }));
     if (info.allowDelete && !info.readOnly) badges.appendChild(el('span', { className: 'badge badge-danger', textContent: '允许删除' }));
     if (info.authRequired) badges.appendChild(el('span', { className: 'badge badge-info', textContent: '口令保护' }));
 
-    $('logout-btn').classList.toggle('hidden', !info.authRequired);
+    $('logout-btn').classList.toggle('hidden', !info.authRequired || !!info.hostMode);
     $('inbox-hint').textContent = info.inboxDir ? `附件存入 ${info.inboxDir}/` : '附件存入根目录';
 
     // Hide write controls in read-only mode
@@ -290,6 +465,7 @@
     $('btn-dir-upload-folder').classList.toggle('hidden', ro);
     $('btn-dir-mkdir').classList.toggle('hidden', ro);
     $('btn-batch-delete').classList.toggle('hidden', ro || !info.allowDelete);
+    applyDirPausedUI();
   }
 
   // ---- SSE Real-Time Sync ----
@@ -320,8 +496,8 @@
       const msg = JSON.parse(ev.data);
       if (!state.messages.some((m) => m.id === msg.id)) {
         state.messages.push(msg);
-        renderMessages(true);
-        if (state.activeTab !== 'stream' && window.innerWidth < 1024) {
+        appendMessageCard(msg, true);
+        if (state.activeTab !== 'stream' && isMobileViewport()) {
           state.unreadStream++;
           updateTabBadges();
         }
@@ -331,7 +507,7 @@
     es.addEventListener('message.deleted', (ev) => {
       const { id } = JSON.parse(ev.data);
       state.messages = state.messages.filter((m) => m.id !== id);
-      renderMessages(false);
+      removeMessageCard(id);
     });
 
     es.addEventListener('message.cleared', () => {
@@ -340,15 +516,109 @@
     });
 
     es.addEventListener('fs.changed', () => {
+      if (isDirInteractionBlocked()) return;
       loadFiles(state.currentPath);
-      if (state.activeTab !== 'files' && window.innerWidth < 1024) {
+      if (state.activeTab !== 'files' && isMobileViewport()) {
         state.unreadFiles = true;
         updateTabBadges();
       }
     });
 
+    es.addEventListener('host.status', (ev) => {
+      let data = {};
+      try { data = JSON.parse(ev.data || '{}'); } catch { return; }
+      const isHost = !!(state.info && state.info.hostMode);
+      const prevDirPaused = !!(state.info && state.info.dirPaused);
+      if (data.paused === true && !isHost) {
+        toast(data.message || '宿主机已暂停局域网共享', 'warning');
+        showPausedScreen(data.message);
+        return;
+      }
+      if (state.info) {
+        if (typeof data.paused === 'boolean') state.info.paused = data.paused;
+        if (typeof data.dirPaused === 'boolean') state.info.dirPaused = data.dirPaused;
+      }
+      if (isHost && state.hostStatus) {
+        if (typeof data.paused === 'boolean') state.hostStatus.paused = data.paused;
+        if (typeof data.dirPaused === 'boolean') state.hostStatus.dirPaused = data.dirPaused;
+        renderHostStatus(state.hostStatus);
+      } else if (state.info) {
+        applyModeUI(state.info);
+      }
+      if (typeof data.dirPaused === 'boolean' && data.dirPaused !== prevDirPaused) {
+        renderMessages(false);
+        if (!isHost) {
+          toast(
+            data.dirPaused ? '宿主机已暂停共享目录（实时收发流仍可正常使用）' : '宿主机已恢复共享目录',
+            data.dirPaused ? 'warning' : 'success',
+          );
+        }
+        if (isDirInteractionBlocked()) {
+          state.files = [];
+          state.selectedPaths.clear();
+          applyDirPausedUI();
+        } else if (!data.dirPaused) {
+          loadFiles(state.currentPath);
+        }
+      }
+    });
+
+    es.addEventListener('host.access', (ev) => {
+      if (!(state.info && state.info.hostMode)) return;
+      let payload = {};
+      try { payload = JSON.parse(ev.data || '{}'); } catch { return; }
+      const entry = payload.entry;
+      if (!entry || !entry.id) return;
+      if (!state.accessLogs.some((item) => item.id === entry.id)) {
+        state.accessLogs.unshift(entry);
+        if (state.accessLogs.length > 200) {
+          state.accessLogs = state.accessLogs.slice(0, 200);
+        }
+      }
+      if (payload.affectedStats && typeof payload.affectedStats === 'object') {
+        Object.assign(state.accessStats, payload.affectedStats);
+        const curDir = state.currentPath || '';
+        const touchesCurrentDir = Object.keys(payload.affectedStats).some((p) => {
+          const slash = p.lastIndexOf('/');
+          const parent = slash >= 0 ? p.slice(0, slash) : '';
+          return parent === curDir;
+        });
+        if (touchesCurrentDir) {
+          renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
+        }
+      }
+      const modal = $('host-access-modal');
+      if (modal.classList.contains('hidden')) {
+        state.unreadAccessCount++;
+        updateAccessBadge();
+      } else {
+        renderHostAccessModal();
+      }
+      const meta = accessActionMeta(entry.action);
+      const peerLabel = entry.peerName || entry.peerIP || '局域网设备';
+      toast(`${peerLabel} ${meta.verb} ${entry.name || entry.path || '共享目录'}`, '');
+    });
+
+    es.addEventListener('host.access.cleared', () => {
+      if (!(state.info && state.info.hostMode)) return;
+      state.accessLogs = [];
+      state.accessStats = {};
+      state.unreadAccessCount = 0;
+      updateAccessBadge();
+      renderHostAccessModal();
+      renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
+    });
+
+    es.addEventListener('host.ui', (ev) => {
+      if (!(state.info && state.info.hostMode)) return;
+      let data = {};
+      try { data = JSON.parse(ev.data || '{}'); } catch { return; }
+      if (data.action === 'about') openAboutModal();
+    });
+
     es.onerror = () => {
       dot.className = 'status-dot offline';
+      probePausedOnError();
     };
   }
 
@@ -356,14 +626,16 @@
     state.peers = peers || [];
     $('peers-count').textContent = `${state.peers.length} 在线`;
     const list = $('peers-list');
-    list.innerHTML = '';
+    const frag = document.createDocumentFragment();
     for (const p of state.peers) {
       const name = p.id === state.clientId ? `${p.name} (本机)` : p.name;
-      list.appendChild(el('li', {},
+      frag.appendChild(el('li', {},
         el('span', { textContent: name }),
         el('span', { className: 'peer-ip', textContent: p.ip || '' }),
       ));
     }
+    list.innerHTML = '';
+    list.appendChild(frag);
   }
 
   function updateTabBadges() {
@@ -391,10 +663,93 @@
     renderMessages(true);
   }
 
+  function createEmptyStreamNode() {
+    return el('div', { id: 'stream-empty', className: 'empty-state' },
+      el('div', { className: 'empty-icon', textContent: '⚡' }),
+      el('p', { className: 'empty-title', textContent: '随时随地互传一切' }),
+      el('p', { className: 'empty-desc', textContent: '输入文字/代码，按 Ctrl+V 粘贴截图，或直接拖入任意软件、文件与文件夹' }),
+    );
+  }
+
+  function createMessageCard(msg, ro) {
+    const actions = el('div', { className: 'msg-actions' });
+    if (msg.text) {
+      actions.appendChild(el('button', {
+        className: 'btn btn-xs btn-ghost',
+        title: '复制文字',
+        textContent: '复制',
+        onClick: () => copyText(msg.text),
+      }));
+    }
+    if (!ro) {
+      actions.appendChild(el('button', {
+        className: 'btn btn-xs btn-ghost',
+        title: '仅删除此消息卡片（不删磁盘文件）',
+        textContent: '✕',
+        onClick: () => deleteMessage(msg.id),
+      }));
+    }
+
+    const card = el('article', { className: 'msg-card', 'data-msg-id': msg.id || '' },
+      el('div', { className: 'msg-meta' },
+        el('div', { className: 'msg-meta-left' },
+          el('span', { className: 'msg-sender', textContent: msg.sender || 'Anonymous' }),
+          el('span', { className: 'msg-time', textContent: formatTime(msg.createdAt) }),
+        ),
+        actions,
+      ),
+    );
+
+    if (msg.text) {
+      const p = el('p', { className: 'msg-text' });
+      p.appendChild(buildLinkifiedNodes(msg.text));
+      card.appendChild(p);
+    }
+
+    if (msg.attachments && msg.attachments.length > 0) {
+      const attWrap = el('div', { className: 'att-list' });
+      for (const att of msg.attachments) {
+        attWrap.appendChild(renderAttachment(att));
+      }
+      card.appendChild(attWrap);
+    }
+
+    return card;
+  }
+
+  function appendMessageCard(msg, scrollIfNearBottom) {
+    const list = $('messages-list');
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+    const empty = $('stream-empty');
+    if (empty) empty.remove();
+    for (const att of (msg.attachments || [])) {
+      if (att.kind === 'image') state.lightboxImages.push(att);
+    }
+    const ro = !!(state.info && state.info.readOnly);
+    list.appendChild(createMessageCard(msg, ro));
+    if (scrollIfNearBottom && (nearBottom || state.messages.length <= 1)) {
+      list.scrollTop = list.scrollHeight;
+    }
+  }
+
+  function removeMessageCard(id) {
+    const list = $('messages-list');
+    const card = list.querySelector(`article[data-msg-id="${CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"')}"]`);
+    if (card) card.remove();
+    state.lightboxImages = [];
+    for (const msg of state.messages) {
+      for (const att of (msg.attachments || [])) {
+        if (att.kind === 'image') state.lightboxImages.push(att);
+      }
+    }
+    if (state.messages.length === 0 && !$('stream-empty')) {
+      list.appendChild(createEmptyStreamNode());
+    }
+  }
+
   function renderMessages(scrollIfNearBottom) {
     const list = $('messages-list');
     const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
-    list.innerHTML = '';
 
     // Refresh lightbox gallery list
     state.lightboxImages = [];
@@ -405,60 +760,18 @@
     }
 
     if (state.messages.length === 0) {
-      list.appendChild(el('div', { id: 'stream-empty', className: 'empty-state' },
-        el('div', { className: 'empty-icon', textContent: '⚡' }),
-        el('p', { className: 'empty-title', textContent: '随时随地互传一切' }),
-        el('p', { className: 'empty-desc', textContent: '输入文字/代码，按 Ctrl+V 粘贴截图，或直接拖入任意软件、文件与文件夹' }),
-      ));
+      list.innerHTML = '';
+      list.appendChild(createEmptyStreamNode());
       return;
     }
 
     const ro = !!(state.info && state.info.readOnly);
+    const frag = document.createDocumentFragment();
     for (const msg of state.messages) {
-      const actions = el('div', { className: 'msg-actions' });
-      if (msg.text) {
-        actions.appendChild(el('button', {
-          className: 'btn btn-xs btn-ghost',
-          title: '复制文字',
-          textContent: '复制',
-          onClick: () => copyText(msg.text),
-        }));
-      }
-      if (!ro) {
-        actions.appendChild(el('button', {
-          className: 'btn btn-xs btn-ghost',
-          title: '仅删除此消息卡片（不删磁盘文件）',
-          textContent: '✕',
-          onClick: () => deleteMessage(msg.id),
-        }));
-      }
-
-      const card = el('article', { className: 'msg-card' },
-        el('div', { className: 'msg-meta' },
-          el('div', { className: 'msg-meta-left' },
-            el('span', { className: 'msg-sender', textContent: msg.sender || 'Anonymous' }),
-            el('span', { className: 'msg-time', textContent: formatTime(msg.createdAt) }),
-          ),
-          actions,
-        ),
-      );
-
-      if (msg.text) {
-        const p = el('p', { className: 'msg-text' });
-        p.appendChild(buildLinkifiedNodes(msg.text));
-        card.appendChild(p);
-      }
-
-      if (msg.attachments && msg.attachments.length > 0) {
-        const attWrap = el('div', { className: 'att-list' });
-        for (const att of msg.attachments) {
-          attWrap.appendChild(renderAttachment(att));
-        }
-        card.appendChild(attWrap);
-      }
-
-      list.appendChild(card);
+      frag.appendChild(createMessageCard(msg, ro));
     }
+    list.innerHTML = '';
+    list.appendChild(frag);
 
     if (scrollIfNearBottom && nearBottom) {
       list.scrollTop = list.scrollHeight;
@@ -478,14 +791,14 @@
           ),
         ),
         el('div', { className: 'att-btns' },
-          el('button', {
+          !isDirInteractionBlocked() ? el('button', {
             className: 'btn btn-xs btn-secondary',
             textContent: '浏览',
             onClick: () => {
               loadFiles(att.relPath);
-              if (window.innerWidth < 1024) switchTab('files');
+              if (isMobileViewport()) switchTab('files');
             },
-          }),
+          }) : null,
           el('a', {
             className: 'btn btn-xs btn-primary',
             href: zipURL(att.relPath),
@@ -505,6 +818,7 @@
         src: downloadURL(att.relPath, true),
         alt: att.name,
         loading: 'lazy',
+        decoding: 'async',
       }));
       return el('div', {}, wrap,
         el('div', { className: 'att-sub', style: 'margin-top:4px;display:flex;gap:8px;align-items:center;' },
@@ -565,7 +879,7 @@
   async function sendTextMessage() {
     const input = $('msg-input');
     const text = input.value;
-    if (!text.trim()) return;
+    if (!text.trim() || $('btn-send').disabled) return;
     $('btn-send').disabled = true;
     try {
       await apiFetch('/api/messages', {
@@ -606,6 +920,11 @@
   async function loadFiles(relPath) {
     state.currentPath = relPath || '';
     state.selectedPaths.clear();
+    if (isDirInteractionBlocked()) {
+      state.files = [];
+      applyDirPausedUI();
+      return;
+    }
     const q = $('file-search').value.trim();
     const [sort, order] = ($('file-sort').value || 'name:asc').split(':');
     const url = `/api/files?path=${encodeURIComponent(state.currentPath)}&q=${encodeURIComponent(q)}&sort=${sort}&order=${order}`;
@@ -615,6 +934,14 @@
       renderBreadcrumbs(data.breadcrumbs || []);
       renderFiles(data.totalDirs || 0, data.totalFiles || 0);
     } catch (err) {
+      if (err && err.code === 'HOST_PAUSED') return;
+      if (err && typeof err.message === 'string' && err.message.includes('paused')) {
+        if (state.info) {
+          state.info.dirPaused = true;
+          applyModeUI(state.info);
+        }
+        return;
+      }
       toast(err.message, 'error');
     }
   }
@@ -643,11 +970,13 @@
   }
 
   function renderFiles(totalDirs, totalFiles) {
+    state.lastDirTotals = { dirs: totalDirs, files: totalFiles };
     $('dir-stats').textContent = `${totalDirs} 文件夹 · ${totalFiles} 文件`;
     const list = $('files-list');
-    list.innerHTML = '';
     $('files-empty').classList.toggle('hidden', state.files.length > 0);
+    const frag = document.createDocumentFragment();
 
+    const isHost = !!(state.info && state.info.hostMode);
     const canDelete = state.info && !state.info.readOnly && state.info.allowDelete;
     for (const entry of state.files) {
       const chk = el('input', {
@@ -705,17 +1034,39 @@
         }));
       }
 
-      list.appendChild(el('div', { className: 'file-row' },
+      const nameCell = el('div', { className: 'file-name-cell' },
+        el('span', { className: 'file-icon', textContent: fileIcon(entry.kind) }),
+        nameBtn,
+      );
+      if (isHost) {
+        const st = state.accessStats && state.accessStats[entry.relPath];
+        if (st && (st.previewCount > 0 || st.downloadCount > 0)) {
+          const tipParts = [];
+          if (st.previewCount > 0) tipParts.push(`预览 ${st.previewCount} 次`);
+          if (st.downloadCount > 0) tipParts.push(`下载/打包 ${st.downloadCount} 次`);
+          if (st.lastPeer) tipParts.push(`最近：${st.lastPeer}`);
+          if (st.lastAt) tipParts.push(formatTime(st.lastAt));
+          const pills = el('span', { className: 'file-access-pills', title: tipParts.join(' · ') });
+          if (st.previewCount > 0) {
+            pills.appendChild(el('span', { className: 'access-pill access-pill-preview', textContent: `👁 ${st.previewCount}` }));
+          }
+          if (st.downloadCount > 0) {
+            pills.appendChild(el('span', { className: 'access-pill access-pill-download', textContent: `⬇ ${st.downloadCount}` }));
+          }
+          nameCell.appendChild(pills);
+        }
+      }
+
+      frag.appendChild(el('div', { className: 'file-row' },
         el('label', { className: 'chk-wrap' }, chk),
-        el('div', { className: 'file-name-cell' },
-          el('span', { className: 'file-icon', textContent: fileIcon(entry.kind) }),
-          nameBtn,
-        ),
+        nameCell,
         el('span', { className: 'col-size hide-xs', textContent: entry.isDir ? '—' : formatBytes(entry.size) }),
         el('span', { className: 'col-time hide-sm', textContent: formatTime(entry.modTime) }),
         actions,
       ));
     }
+    list.innerHTML = '';
+    list.appendChild(frag);
     updateBatchBar();
   }
 
@@ -845,7 +1196,30 @@
     return task;
   }
 
+  function releasePreviewMedia() {
+    const body = $('preview-body');
+    if (body) {
+      body.querySelectorAll('video, audio').forEach((media) => {
+        try {
+          media.pause();
+          media.removeAttribute('src');
+          media.load();
+        } catch {}
+      });
+      body.querySelectorAll('iframe').forEach((frame) => {
+        try { frame.src = 'about:blank'; } catch {}
+      });
+      body.innerHTML = '';
+    }
+    state.previewCopyText = '';
+  }
+
   function renderTransfers() {
+    if (state.transferRenderTimer) {
+      clearTimeout(state.transferRenderTimer);
+      state.transferRenderTimer = null;
+    }
+    state.lastTransferRenderAt = Date.now();
     const panel = $('transfer-panel');
     if (state.transfers.length === 0) {
       panel.classList.add('hidden');
@@ -926,8 +1300,12 @@
           showAuthScreen();
           reject(new Error('需要口令认证'));
         } else {
-          let msg = `HTTP ${xhr.status}`;
-          try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+          let parsed = null;
+          try { parsed = JSON.parse(xhr.responseText); } catch {}
+          if (isHostPausedError(xhr.status, parsed) && !(state.info && state.info.hostMode)) {
+            showPausedScreen(parsed.error);
+          }
+          const msg = (parsed && parsed.error) ? parsed.error : `HTTP ${xhr.status}`;
           reject(new Error(msg));
         }
       };
@@ -952,11 +1330,23 @@
       task.lastTime = now;
       task.lastLoaded = totalLoaded;
     }
-    renderTransfers();
+    const elapsed = now - state.lastTransferRenderAt;
+    if (elapsed >= 120) {
+      renderTransfers();
+    } else if (!state.transferRenderTimer) {
+      state.transferRenderTimer = setTimeout(() => {
+        state.transferRenderTimer = null;
+        renderTransfers();
+      }, 120 - elapsed);
+    }
   }
 
   async function uploadSingleFiles(fileList, target) {
     if (state.info && state.info.readOnly) return;
+    if (target === 'dir' && isDirInteractionBlocked()) {
+      toast('宿主机已暂停共享目录', 'error');
+      return;
+    }
     const files = Array.from(fileList || []);
     if (!files.length) return;
     const dir = target === 'dir' ? state.currentPath : '';
@@ -992,6 +1382,10 @@
   async function uploadFolderTree(folderName, items, target) {
     // items: Array<{ relPath: string, file: File }> (relPath relative to folderName root)
     if (state.info && state.info.readOnly) return;
+    if (target === 'dir' && isDirInteractionBlocked()) {
+      toast('宿主机已暂停共享目录', 'error');
+      return;
+    }
     if (!items.length) {
       toast('文件夹为空', 'error');
       return;
@@ -1185,6 +1579,244 @@
     $('qr-modal').classList.remove('hidden');
   }
 
+  // ---- Local Host Control Bar & Persistent QR Panel ----
+  function syncHostQrLayout() {
+    const ws = $('workspace');
+    const isHost = !!(state.info && state.info.hostMode);
+    ws.classList.toggle('host-mode', isHost);
+    ws.classList.toggle('qr-collapsed', isHost && state.hostQrCollapsed);
+    $('host-bar').classList.toggle('hidden', !isHost);
+    $('host-qr-panel').classList.toggle('hidden', !isHost || state.hostQrCollapsed);
+    $('host-qr-toggle-btn').textContent = state.hostQrCollapsed ? '显示二维码' : '收起二维码';
+  }
+
+  function renderHostStatus(st) {
+    if (!st) return;
+    state.hostStatus = st;
+    if (state.info) {
+      state.info.readOnly = st.readOnly;
+      state.info.allowDelete = st.allowDelete;
+      state.info.persist = st.persist;
+      state.info.inboxDir = st.inboxDir;
+      state.info.authRequired = !!st.pin;
+      state.info.urls = st.urls || [];
+      state.info.firewall = st.firewall || {};
+      state.info.paused = !!st.paused;
+      state.info.dirPaused = !!st.dirPaused;
+      applyModeUI(state.info);
+    }
+
+    syncHostQrLayout();
+    const pill = $('host-state-pill');
+    pill.classList.toggle('paused', !!st.paused);
+    pill.classList.toggle('dir-paused', !st.paused && !!st.dirPaused);
+    $('host-state-text').textContent = st.paused ? '服务已暂停' : (st.dirPaused ? '仅实时收发' : '共享中');
+    const dirPauseBtn = $('host-dir-pause-btn');
+    dirPauseBtn.textContent = st.dirPaused ? '恢复目录' : '暂停目录';
+    dirPauseBtn.className = `btn btn-xs ${st.dirPaused ? 'btn-primary' : 'btn-secondary'}`;
+    const pauseBtn = $('host-pause-btn');
+    pauseBtn.textContent = st.paused ? '恢复全部' : '暂停全部';
+    pauseBtn.className = `btn btn-xs ${st.paused ? 'btn-primary' : 'btn-secondary'}`;
+
+    const dirNode = $('host-root-dir');
+    dirNode.textContent = st.rootDir || '-';
+    dirNode.title = st.rootDir || '';
+
+    $('host-open-dir-btn').classList.toggle('hidden', !st.canOpenFolder);
+    const fwBlocked = !!(st.firewall && st.firewall.blocked);
+    $('host-fw-btn').classList.toggle('hidden', !fwBlocked || !st.canAllowFirewall);
+
+    const fwNote = $('host-qr-fw-note');
+    if (fwBlocked) {
+      fwNote.classList.remove('hidden');
+      fwNote.textContent = st.firewall.reason || '检测到防火墙可能拦截局域网访问，请点击上方「一键放行」。';
+    } else {
+      fwNote.classList.add('hidden');
+      fwNote.textContent = '';
+    }
+
+    const pinBox = $('host-pin-box');
+    if (st.pin) {
+      pinBox.classList.remove('hidden');
+      $('host-pin-value').textContent = state.hostPinVisible ? st.pin : '••••';
+      $('host-pin-toggle-btn').textContent = state.hostPinVisible ? '隐藏' : '显示';
+    } else {
+      pinBox.classList.add('hidden');
+    }
+
+    const urls = (st.urls && st.urls.length > 0) ? st.urls : [{ url: st.primaryUrl || window.location.origin, interface: 'local', virtual: false, primary: true }];
+    const sel = $('host-qr-url-select');
+    const prevVal = sel.value;
+    sel.innerHTML = '';
+    for (const u of urls) {
+      const label = `${u.url} (${u.interface}${u.virtual ? ' · 虚拟' : ''}${u.primary ? ' · 推荐' : ''})`;
+      sel.appendChild(el('option', { value: u.url, textContent: label }));
+    }
+    if (prevVal && urls.some((u) => u.url === prevVal)) {
+      sel.value = prevVal;
+    }
+    updateHostQRImage();
+  }
+
+  function updateHostQRImage() {
+    const sel = $('host-qr-url-select');
+    const url = sel.value || (state.hostStatus && state.hostStatus.primaryUrl) || window.location.origin;
+    $('host-qr-url-input').value = url;
+    const wrap = $('host-qr-svg-wrap');
+    if (state.lastHostQRUrl === url && wrap.childElementCount > 0) {
+      return;
+    }
+    fetch(`/api/qr?url=${encodeURIComponent(url)}`)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error('QR load failed'))))
+      .then((svg) => {
+        wrap.innerHTML = svg;
+        state.lastHostQRUrl = url;
+      })
+      .catch(() => {
+        state.lastHostQRUrl = '';
+        wrap.textContent = '二维码加载失败';
+      });
+  }
+
+  async function loadHostStatus() {
+    try {
+      const st = await apiFetch('/api/host/status');
+      renderHostStatus(st);
+    } catch (err) {
+      toast('读取宿主机状态失败: ' + err.message, 'error');
+    }
+  }
+
+  function openHostSettingsModal() {
+    const st = state.hostStatus;
+    if (!st) return;
+    $('hs-port').value = String(st.port || 7010);
+    $('hs-inbox').value = st.inboxDir || '';
+    $('hs-pin').value = st.pin || '';
+    $('hs-readonly').checked = !!st.readOnly;
+    $('hs-allow-delete').checked = !!st.allowDelete;
+    $('hs-persist').checked = !!st.persist;
+    $('host-settings-modal').classList.remove('hidden');
+  }
+
+  function updateAccessBadge() {
+    const badge = $('host-access-badge');
+    if (!badge) return;
+    const count = state.unreadAccessCount;
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.classList.toggle('hidden', count <= 0);
+  }
+
+  function accessActionMeta(action) {
+    switch (action) {
+      case 'download': return { label: '下载', verb: '下载了', cls: 'download', icon: '⬇' };
+      case 'zip': return { label: '打包', verb: '打包下载了', cls: 'zip', icon: '📦' };
+      default: return { label: '预览', verb: '预览了', cls: 'preview', icon: '👁' };
+    }
+  }
+
+  function renderHostAccessModal() {
+    const list = $('host-access-list');
+    const summary = $('host-access-summary');
+    if (!list || !summary) return;
+
+    const filter = state.accessFilter || 'all';
+    const filtered = state.accessLogs.filter((item) => {
+      if (filter === 'download') return item.action === 'download' || item.action === 'zip';
+      if (filter === 'preview') return item.action === 'preview';
+      return true;
+    });
+    summary.textContent = filter === 'all'
+      ? `共 ${state.accessLogs.length} 条记录`
+      : `当前筛选 ${filtered.length} / ${state.accessLogs.length} 条`;
+
+    list.innerHTML = '';
+    if (filtered.length === 0) {
+      list.appendChild(el('div', { className: 'empty-state' },
+        el('div', { className: 'empty-icon', textContent: '👀' }),
+        el('p', { className: 'empty-title', textContent: state.accessLogs.length === 0 ? '暂无远端访问记录' : '当前筛选下无记录' }),
+        el('p', { className: 'empty-desc', textContent: '远端设备预览、下载或打包下载共享目录文件时，这里会实时记录' }),
+      ));
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const item of filtered) {
+      const meta = accessActionMeta(item.action);
+      const peerText = item.peerName
+        ? (item.peerIP ? `${item.peerName} (${item.peerIP})` : item.peerName)
+        : (item.peerIP || '未知设备');
+      const pathText = item.paths && item.paths.length > 1
+        ? `包含：${item.paths.join('、')}`
+        : (item.path || '');
+      const main = el('div', { className: 'access-main' },
+        el('div', { className: 'access-name', textContent: item.name || item.path || '共享根目录', title: item.name || item.path || '' }),
+      );
+      if (pathText && pathText !== item.name) {
+        main.appendChild(el('div', { className: 'access-path', textContent: pathText, title: pathText }));
+      }
+      const metaRow = el('div', { className: 'access-meta' },
+        el('span', { textContent: peerText }),
+      );
+      if (item.size > 0) metaRow.appendChild(el('span', { textContent: formatBytes(item.size) }));
+      if (item.createdAt) metaRow.appendChild(el('span', { textContent: formatTime(item.createdAt) }));
+      main.appendChild(metaRow);
+
+      frag.appendChild(el('div', { className: 'access-item' },
+        el('span', { className: `access-action-tag ${meta.cls}`, textContent: `${meta.icon} ${meta.label}` }),
+        main,
+      ));
+    }
+    list.appendChild(frag);
+  }
+
+  async function loadHostAccessLogs() {
+    if (!(state.info && state.info.hostMode)) return;
+    try {
+      const data = await apiFetch('/api/host/access-logs');
+      state.accessLogs = (data && data.logs) ? data.logs : [];
+      state.accessStats = (data && data.stats) ? data.stats : {};
+      renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
+      if (!$('host-access-modal').classList.contains('hidden')) {
+        renderHostAccessModal();
+      }
+    } catch {
+      // Non-fatal: keep UI responsive if host endpoint is temporarily unavailable
+    }
+  }
+
+  function openAboutModal() {
+    const verEl = $('about-version');
+    if (verEl) {
+      const ver = (state.info && state.info.version) ? `v${state.info.version}` : 'v1.1.0';
+      verEl.textContent = ver;
+    }
+    $('about-modal').classList.remove('hidden');
+  }
+
+  async function openHostAccessModal() {
+    state.unreadAccessCount = 0;
+    updateAccessBadge();
+    $('host-access-modal').classList.remove('hidden');
+    renderHostAccessModal();
+    await loadHostAccessLogs();
+  }
+
+  async function reloadAfterHostConfig(prevRootDir) {
+    if (state.hostStatus && state.hostStatus.rootDir !== prevRootDir) {
+      state.currentPath = '';
+      state.selectedPaths.clear();
+      state.unreadAccessCount = 0;
+      updateAccessBadge();
+    }
+    const tasks = [loadMessages(), loadFiles(state.currentPath)];
+    if (state.info && state.info.hostMode) {
+      tasks.push(loadHostAccessLogs());
+    }
+    await Promise.all(tasks);
+    connectSSE();
+  }
+
   // ---- Event Wiring ----
   function bindEvents() {
     // Auth
@@ -1199,6 +1831,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ pin }),
         });
+        if (res.status === 503) {
+          let data = null;
+          try { data = await res.json(); } catch {}
+          if (isHostPausedError(503, data)) {
+            showPausedScreen(data && data.error);
+            return;
+          }
+        }
         if (!res.ok) {
           errNode.textContent = '口令错误，请重试';
           errNode.classList.remove('hidden');
@@ -1255,6 +1895,212 @@
     $('btn-copy-curl-upload').addEventListener('click', () => copyText($('curl-upload-cmd').textContent));
     $('btn-copy-curl-msg').addEventListener('click', () => copyText($('curl-msg-cmd').textContent));
 
+    // Local host controls
+    $('host-qr-url-select').addEventListener('change', updateHostQRImage);
+    $('host-btn-copy-url').addEventListener('click', () => copyText($('host-qr-url-input').value));
+    $('host-qr-toggle-btn').addEventListener('click', () => {
+      state.hostQrCollapsed = !state.hostQrCollapsed;
+      localStorage.setItem('lanbeam_host_qr_collapsed', state.hostQrCollapsed ? '1' : '0');
+      syncHostQrLayout();
+    });
+    $('host-pin-toggle-btn').addEventListener('click', () => {
+      state.hostPinVisible = !state.hostPinVisible;
+      if (state.hostStatus) renderHostStatus(state.hostStatus);
+    });
+    $('host-qr-refresh-btn').addEventListener('click', async () => {
+      try {
+        const res = await apiFetch('/api/host/refresh-network', { method: 'POST' });
+        renderHostStatus(res.status);
+        toast('已刷新局域网地址与防火墙状态', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('host-pick-dir-btn').addEventListener('click', async () => {
+      const prevRoot = state.hostStatus ? state.hostStatus.rootDir : '';
+      if (state.hostStatus && state.hostStatus.canPickFolder) {
+        try {
+          const res = await apiFetch('/api/host/pick-folder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apply: true }),
+          });
+          if (res.canceled || !res.status) return;
+          renderHostStatus(res.status);
+          await reloadAfterHostConfig(prevRoot);
+          toast('已切换共享目录', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+        return;
+      }
+      const nextDir = await openDialog({
+        title: '更换共享目录',
+        message: '请输入宿主机上的本地文件夹绝对路径：',
+        inputDefault: prevRoot,
+        placeholder: '例如：D:\\Share',
+        confirmText: '切换',
+      });
+      if (!nextDir || !nextDir.trim()) return;
+      try {
+        const res = await apiFetch('/api/host/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rootDir: nextDir.trim() }),
+        });
+        renderHostStatus(res.status);
+        await reloadAfterHostConfig(prevRoot);
+        toast('已切换共享目录', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('host-open-dir-btn').addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/host/open-folder', { method: 'POST' });
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('host-browser-btn').addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/host/open-browser', { method: 'POST' });
+        toast('已在默认浏览器中打开', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    async function toggleDirPause() {
+      const nextPaused = !(state.hostStatus && state.hostStatus.dirPaused);
+      try {
+        const res = await apiFetch('/api/host/dir-pause', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paused: nextPaused }),
+        });
+        renderHostStatus(res.status);
+        renderMessages(false);
+        toast(nextPaused ? '已暂停共享目录（实时收发流不受影响）' : '已恢复共享目录', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+    $('host-dir-pause-btn').addEventListener('click', toggleDirPause);
+    $('pane-dir-pause-btn').addEventListener('click', toggleDirPause);
+    $('btn-resume-dir-inline').addEventListener('click', toggleDirPause);
+    $('host-pause-btn').addEventListener('click', async () => {
+      const nextPaused = !(state.hostStatus && state.hostStatus.paused);
+      try {
+        const res = await apiFetch('/api/host/pause', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paused: nextPaused }),
+        });
+        renderHostStatus(res.status);
+        toast(nextPaused ? '已暂停全部局域网访问' : '已恢复局域网共享', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('host-fw-btn').addEventListener('click', async () => {
+      const btn = $('host-fw-btn');
+      btn.disabled = true;
+      try {
+        const res = await apiFetch('/api/host/firewall/allow', { method: 'POST' });
+        renderHostStatus(res.status);
+        if (res.status && res.status.firewall && !res.status.firewall.blocked) {
+          toast('防火墙放行成功，手机现在可直接访问', 'success');
+        } else {
+          toast('规则已更新，若仍拦截请检查安全软件', 'error');
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('host-access-btn').addEventListener('click', openHostAccessModal);
+    $('about-btn').addEventListener('click', openAboutModal);
+    $('about-copy-info-btn').addEventListener('click', () => {
+      const ver = (state.info && state.info.version) ? `v${state.info.version}` : 'v1.1.0';
+      copyText(`LanBeam ${ver} · Developed by BailiCode · https://github.com/bailicode/lan-beam`);
+    });
+    document.addEventListener('click', (ev) => {
+      const link = ev.target && ev.target.closest ? ev.target.closest('[data-external-link="1"]') : null;
+      if (!link || !(state.info && state.info.hostMode)) return;
+      ev.preventDefault();
+      const targetURL = link.getAttribute('href') || link.href;
+      apiFetch('/api/host/open-external', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: targetURL }),
+      }).catch(() => {
+        window.open(targetURL, '_blank', 'noopener,noreferrer');
+      });
+    });
+    $('host-access-clear-btn').addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/host/access-logs', { method: 'DELETE' });
+        state.accessLogs = [];
+        state.accessStats = {};
+        state.unreadAccessCount = 0;
+        updateAccessBadge();
+        renderHostAccessModal();
+        renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
+        toast('已清空文件访问记录', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    document.querySelectorAll('.access-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.accessFilter = btn.dataset.accessFilter || 'all';
+        document.querySelectorAll('.access-filter-btn').forEach((other) => {
+          const active = other === btn;
+          other.classList.toggle('active', active);
+          other.classList.toggle('btn-primary', active);
+          other.classList.toggle('btn-ghost', !active);
+        });
+        renderHostAccessModal();
+      });
+    });
+    $('host-settings-btn').addEventListener('click', openHostSettingsModal);
+    $('host-settings-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const prevRoot = state.hostStatus ? state.hostStatus.rootDir : '';
+      const portNum = parseInt($('hs-port').value, 10);
+      if (Number.isNaN(portNum) || portNum < 0 || portNum > 65535) {
+        toast('端口范围须为 0~65535', 'error');
+        return;
+      }
+      const patch = {
+        port: portNum,
+        inboxDir: $('hs-inbox').value.trim(),
+        pin: $('hs-pin').value,
+        readOnly: $('hs-readonly').checked,
+        allowDelete: $('hs-allow-delete').checked,
+        persist: $('hs-persist').checked,
+      };
+      try {
+        const res = await apiFetch('/api/host/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        $('host-settings-modal').classList.add('hidden');
+        if (res.portChanged && res.bootstrapUrl) {
+          toast(`已切换至新端口 ${res.status.port}，正在跳转...`, 'success');
+          setTimeout(() => { window.location.href = res.bootstrapUrl; }, 200);
+          return;
+        }
+        renderHostStatus(res.status);
+        await reloadAfterHostConfig(prevRoot);
+        toast('设置已保存并立即生效', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
     // Mobile tabs
     $('tab-stream').addEventListener('click', () => switchTab('stream'));
     $('tab-files').addEventListener('click', () => switchTab('files'));
@@ -1276,12 +2122,23 @@
     });
 
     // Stream composer
+    let isMsgComposing = false;
     $('btn-send').addEventListener('click', sendTextMessage);
     $('msg-input').addEventListener('input', autoResizeTextarea);
+    $('msg-input').addEventListener('compositionstart', () => { isMsgComposing = true; });
+    $('msg-input').addEventListener('compositionend', () => { isMsgComposing = false; });
     $('msg-input').addEventListener('keydown', (ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+      if (shouldSendOnKeydown(ev, isMsgComposing)) {
         ev.preventDefault();
         sendTextMessage();
+      }
+    });
+
+    // Host paused overlay retry & visibility resume check
+    $('paused-retry-btn').addEventListener('click', () => checkHostResumed(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.isPausedOverlay) {
+        checkHostResumed(false);
       }
     });
 
@@ -1353,7 +2210,7 @@
       }
       if (files.length > 0) {
         ev.preventDefault();
-        const target = (window.innerWidth < 1024 && state.activeTab === 'files') ? 'dir' : 'stream';
+        const target = (isMobileViewport() && state.activeTab === 'files' && !isDirInteractionBlocked()) ? 'dir' : 'stream';
         uploadSingleFiles(files, target);
       }
     });
@@ -1366,25 +2223,26 @@
       const pane = $(paneId);
       const mask = $(maskId);
       let depth = 0;
+      const canAcceptDrop = () => !(state.info && state.info.readOnly) && !(target === 'dir' && isDirInteractionBlocked());
       pane.addEventListener('dragenter', (ev) => {
-        if (state.info && state.info.readOnly) return;
+        if (!canAcceptDrop()) return;
         if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes('Files')) return;
         ev.preventDefault();
         depth++;
         mask.classList.remove('hidden');
       });
       pane.addEventListener('dragover', (ev) => {
-        if (state.info && state.info.readOnly) return;
+        if (!canAcceptDrop()) return;
         ev.preventDefault();
       });
       pane.addEventListener('dragleave', (ev) => {
-        if (state.info && state.info.readOnly) return;
+        if (!canAcceptDrop()) return;
         ev.preventDefault();
         depth = Math.max(0, depth - 1);
         if (depth === 0) mask.classList.add('hidden');
       });
       pane.addEventListener('drop', (ev) => {
-        if (state.info && state.info.readOnly) return;
+        if (!canAcceptDrop()) return;
         ev.preventDefault();
         depth = 0;
         mask.classList.add('hidden');
@@ -1480,7 +2338,7 @@
         if (id === 'dialog-modal') closeDialog(null);
         else {
           $(id).classList.add('hidden');
-          if (id === 'preview-modal') $('preview-body').innerHTML = '';
+          if (id === 'preview-modal') releasePreviewMedia();
         }
       });
     });
@@ -1490,9 +2348,15 @@
         if (!$('dialog-modal').classList.contains('hidden')) closeDialog(null);
         else if (!$('preview-modal').classList.contains('hidden')) {
           $('preview-modal').classList.add('hidden');
-          $('preview-body').innerHTML = '';
+          releasePreviewMedia();
         } else if (!$('qr-modal').classList.contains('hidden')) {
           $('qr-modal').classList.add('hidden');
+        } else if (!$('about-modal').classList.contains('hidden')) {
+          $('about-modal').classList.add('hidden');
+        } else if (!$('host-access-modal').classList.contains('hidden')) {
+          $('host-access-modal').classList.add('hidden');
+        } else if (!$('host-settings-modal').classList.contains('hidden')) {
+          $('host-settings-modal').classList.add('hidden');
         }
       }
     });

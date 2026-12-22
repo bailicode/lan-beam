@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,8 +22,10 @@ type PeerInfo struct {
 
 // Client represents a single SSE subscriber.
 type Client struct {
-	Info PeerInfo
-	ch   chan []byte
+	Info       PeerInfo
+	ch         chan []byte
+	isLoopback bool
+	isHost     bool
 }
 
 // Events returns the read-only SSE event channel.
@@ -49,11 +53,17 @@ func randomID(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
-// Register adds a new SSE client and returns it.
+// Register adds a new non-host SSE client and returns it.
 func (h *Hub) Register(name, ip string) *Client {
+	return h.RegisterWithRole(name, ip, false)
+}
+
+// RegisterWithRole adds a new SSE client marked as host or remote and returns it.
+func (h *Hub) RegisterWithRole(name, ip string, isHost bool) *Client {
 	if name == "" {
 		name = "Device"
 	}
+	parsedIP := net.ParseIP(strings.TrimSpace(ip))
 	c := &Client{
 		Info: PeerInfo{
 			ID:          randomID(8),
@@ -61,7 +71,9 @@ func (h *Hub) Register(name, ip string) *Client {
 			IP:          ip,
 			ConnectedAt: time.Now(),
 		},
-		ch: make(chan []byte, 64),
+		ch:         make(chan []byte, 64),
+		isLoopback: parsedIP != nil && parsedIP.IsLoopback(),
+		isHost:     isHost,
 	}
 	h.mu.Lock()
 	if h.closed {
@@ -129,6 +141,88 @@ func (h *Hub) Broadcast(event string, payload any) {
 		}
 	}
 	h.mu.RUnlock()
+}
+
+// BroadcastHostOnly sends an SSE event exclusively to authorized host clients.
+func (h *Hub) BroadcastHostOnly(event string, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	frame := []byte(fmt.Sprintf("event: %s\ndata: %s\n\n", event, data))
+	h.mu.RLock()
+	for _, c := range h.clients {
+		if !c.isHost {
+			continue
+		}
+		select {
+		case c.ch <- frame:
+		default:
+		}
+	}
+	h.mu.RUnlock()
+}
+
+// PeerNameByIP returns the display name of the most recently connected peer with ip.
+func (h *Hub) PeerNameByIP(ip string) string {
+	target := strings.TrimSpace(ip)
+	if target == "" {
+		return ""
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var latest time.Time
+	name := ""
+	for _, c := range h.clients {
+		if c.Info.IP == target && strings.TrimSpace(c.Info.Name) != "" {
+			if name == "" || c.Info.ConnectedAt.After(latest) {
+				latest = c.Info.ConnectedAt
+				name = c.Info.Name
+			}
+		}
+	}
+	return name
+}
+
+// BroadcastAndDisconnectRemote delivers an SSE event to all connected clients,
+// disconnecting non-loopback clients after enqueueing while keeping loopback host clients
+// and the Hub itself open for future reconnects.
+func (h *Hub) BroadcastAndDisconnectRemote(event string, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	frame := []byte(fmt.Sprintf("event: %s\ndata: %s\n\n", event, data))
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	for id, c := range h.clients {
+		if !c.isLoopback {
+			select {
+			case c.ch <- frame:
+			default:
+				select {
+				case <-c.ch:
+				default:
+				}
+				select {
+				case c.ch <- frame:
+				default:
+				}
+			}
+			close(c.ch)
+			delete(h.clients, id)
+		} else {
+			select {
+			case c.ch <- frame:
+			default:
+			}
+		}
+	}
+	h.mu.Unlock()
+	h.Broadcast("peers", h.Peers())
 }
 
 // Close disconnects all active SSE clients.

@@ -2,6 +2,7 @@ package share
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -585,13 +586,27 @@ func (q *QRCode) RenderSVG() string {
 	const quiet = 4
 	total := q.Size + quiet*2
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" shape-rendering="crispEdges">`, total, total)
-	fmt.Fprintf(&b, `<rect width="%d" height="%d" fill="#ffffff"/>`, total, total)
-	b.WriteString(`<path fill="#111827" d="`)
+	b.Grow(128 + q.Size*q.Size*8)
+	var num [32]byte
+	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 `)
+	b.Write(strconv.AppendInt(num[:0], int64(total), 10))
+	b.WriteByte(' ')
+	b.Write(strconv.AppendInt(num[:0], int64(total), 10))
+	b.WriteString(`" shape-rendering="crispEdges"><rect width="`)
+	b.Write(strconv.AppendInt(num[:0], int64(total), 10))
+	b.WriteString(`" height="`)
+	b.Write(strconv.AppendInt(num[:0], int64(total), 10))
+	b.WriteString(`" fill="#ffffff"/><path fill="#111827" d="`)
 	for r := 0; r < q.Size; r++ {
+		ry := int64(r + quiet)
+		row := q.Modules[r]
 		for c := 0; c < q.Size; c++ {
-			if q.Modules[r][c] {
-				fmt.Fprintf(&b, "M%d,%dh1v1h-1z", c+quiet, r+quiet)
+			if row[c] {
+				b.WriteByte('M')
+				b.Write(strconv.AppendInt(num[:0], int64(c+quiet), 10))
+				b.WriteByte(',')
+				b.Write(strconv.AppendInt(num[:0], ry, 10))
+				b.WriteString("h1v1h-1z")
 			}
 		}
 	}

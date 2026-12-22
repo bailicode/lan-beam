@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net"
@@ -549,6 +550,84 @@ func TestListenWithFallback(t *testing.T) {
 	}
 }
 
+func TestListenWithFallbackSequentialThenRandom(t *testing.T) {
+	if DefaultPort != 7010 {
+		t.Fatalf("DefaultPort = %d, want 7010", DefaultPort)
+	}
+	if DefaultPortFallbackAttempts != 3 {
+		t.Fatalf("DefaultPortFallbackAttempts = %d, want 3", DefaultPortFallbackAttempts)
+	}
+
+	// Probe dynamically for 3 consecutive free ports so the test never flakes.
+	var base int
+	var lns []net.Listener
+	for cand := 41000; cand < 45000; cand += 3 {
+		var opened []net.Listener
+		ok := true
+		for i := 0; i < 3; i++ {
+			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cand+i))
+			if err != nil {
+				ok = false
+				break
+			}
+			opened = append(opened, ln)
+		}
+		if ok {
+			base = cand
+			lns = opened
+			break
+		}
+		for _, ln := range opened {
+			_ = ln.Close()
+		}
+	}
+	if base == 0 {
+		t.Fatal("could not find 3 consecutive free ports for fallback test")
+	}
+	defer func() {
+		for _, ln := range lns {
+			if ln != nil {
+				_ = ln.Close()
+			}
+		}
+	}()
+
+	// 1. Only base is occupied; base+1 is free -> returns base+1.
+	_ = lns[1].Close()
+	lns[1] = nil
+	_ = lns[2].Close()
+	lns[2] = nil
+
+	lnSeq, portSeq, err := ListenWithFallback("127.0.0.1", base, DefaultPortFallbackAttempts)
+	if err != nil {
+		t.Fatalf("sequential ListenWithFallback failed: %v", err)
+	}
+	_ = lnSeq.Close()
+	if portSeq != base+1 {
+		t.Fatalf("sequential fallback port = %d, want %d", portSeq, base+1)
+	}
+
+	// 2. base, base+1, base+2 are all occupied -> falls back to random free port.
+	var err2 error
+	lns[1], err2 = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+1))
+	if err2 != nil {
+		t.Fatalf("re-bind base+1 failed: %v", err2)
+	}
+	lns[2], err2 = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+2))
+	if err2 != nil {
+		t.Fatalf("re-bind base+2 failed: %v", err2)
+	}
+
+	lnRand, portRand, err := ListenWithFallback("127.0.0.1", base, DefaultPortFallbackAttempts)
+	if err != nil {
+		t.Fatalf("random fallback ListenWithFallback failed: %v", err)
+	}
+	defer lnRand.Close()
+	if portRand <= 0 || portRand == base || portRand == base+1 || portRand == base+2 {
+		t.Fatalf("expected random port outside [%d..%d], got %d", base, base+2, portRand)
+	}
+}
+
 func TestSSERealtimeBroadcastWithDebug(t *testing.T) {
 	srv, ts, _ := newTestServer(t, Options{Debug: true})
 	srv.SetFirewallReport(FirewallReport{
@@ -567,8 +646,8 @@ func TestSSERealtimeBroadcastWithDebug(t *testing.T) {
 	}
 	_ = json.NewDecoder(respInfo.Body).Decode(&info)
 	_ = respInfo.Body.Close()
-	if info.Title != "百里工具箱-共享" {
-		t.Fatalf("default title = %q, want 百里工具箱-共享", info.Title)
+	if info.Title != "LanBeam · 局域网快传" {
+		t.Fatalf("default title = %q, want LanBeam · 局域网快传", info.Title)
 	}
 	if !info.Firewall.Blocked || info.Firewall.Reason != "test firewall block" {
 		t.Fatalf("expected firewall report in /api/info, got %+v", info.Firewall)
@@ -580,8 +659,27 @@ func TestSSERealtimeBroadcastWithDebug(t *testing.T) {
 	}
 	logoBody, _ := io.ReadAll(logoResp.Body)
 	_ = logoResp.Body.Close()
-	if logoResp.StatusCode != http.StatusOK || !strings.Contains(string(logoBody), "<svg") {
+	logoStr := string(logoBody)
+	if logoResp.StatusCode != http.StatusOK || !strings.Contains(logoStr, "<svg") {
 		t.Fatalf("GET /logo.svg failed: status=%d len=%d", logoResp.StatusCode, len(logoBody))
+	}
+	if !strings.Contains(logoStr, `viewBox="0 0 160 160"`) {
+		t.Fatalf("GET /logo.svg does not match expected new logo viewBox 0 0 160 160")
+	}
+	for _, legacy := range []string{`<rect width="100" height="100"`, `ring-gold`, `#FFE116`} {
+		if strings.Contains(logoStr, legacy) {
+			t.Fatalf("GET /logo.svg still contains legacy marker %q", legacy)
+		}
+	}
+
+	favResp, err := http.Get(ts.URL + "/favicon.ico")
+	if err != nil {
+		t.Fatal(err)
+	}
+	favBody, _ := io.ReadAll(favResp.Body)
+	_ = favResp.Body.Close()
+	if favResp.StatusCode != http.StatusOK || len(favBody) < 6 || favBody[0] != 0 || favBody[1] != 0 || favBody[2] != 1 || favBody[3] != 0 {
+		t.Fatalf("GET /favicon.ico failed or invalid ICO header: status=%d len=%d", favResp.StatusCode, len(favBody))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -599,4 +697,60 @@ func TestSSERealtimeBroadcastWithDebug(t *testing.T) {
 		}
 	}
 	t.Fatal("did not receive connected SSE event with Debug=true")
+}
+
+func TestQRCacheAndStoreMemoryHygieneAndSmallPreview(t *testing.T) {
+	srv, ts, root := newTestServer(t, Options{})
+
+	// QR cache returns valid, identical SVG and populates cache.
+	svg1, err := srv.cachedQRSVG("http://192.168.1.5:7000")
+	if err != nil || !strings.HasPrefix(svg1, "<svg") || !strings.HasSuffix(svg1, "</svg>") {
+		t.Fatalf("cachedQRSVG first call invalid: err=%v len=%d", err, len(svg1))
+	}
+	svg2, err := srv.cachedQRSVG("http://192.168.1.5:7000")
+	if err != nil || svg2 != svg1 {
+		t.Fatalf("cachedQRSVG second call mismatch: err=%v", err)
+	}
+
+	// MessageStore Delete zeros vacated tail slot and Clear drops backing references.
+	m1, err := srv.store.Add(Message{Type: "text", Text: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.store.Add(Message{Type: "text", Text: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if !srv.store.Delete(m1.ID) {
+		t.Fatal("expected Delete(m1) to succeed")
+	}
+	if got := srv.store.List(); len(got) != 1 || got[0].Text != "second" {
+		t.Fatalf("unexpected messages after Delete: %+v", got)
+	}
+	if err := srv.store.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.store.List(); len(got) != 0 {
+		t.Fatalf("expected 0 messages after Clear, got %d", len(got))
+	}
+
+	// Small-file preview uses tight buffer without losing content.
+	const sample = "hello compact preview"
+	if err := os.WriteFile(filepath.Join(root, "tiny.txt"), []byte(sample), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(ts.URL + "/api/preview?path=tiny.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/preview tiny.txt = %d, want 200", resp.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["content"] != sample || payload["truncated"] != false {
+		t.Fatalf("unexpected tiny preview payload: %+v", payload)
+	}
 }
