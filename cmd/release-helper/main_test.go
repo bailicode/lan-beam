@@ -203,7 +203,7 @@ func TestGenerateReleaseNotesAndChecksums(t *testing.T) {
 	tmp := t.TempDir()
 	const ver = "1.2.0"
 	const tag = "v1.2.0"
-	const repo = "yezihack/lanbeam"
+	const repo = "bailicode/lan-beam"
 
 	allFiles := []string{
 		"LanBeam-1.2.0-windows-x64-Setup.exe",
@@ -250,9 +250,9 @@ func TestGenerateReleaseNotesAndChecksums(t *testing.T) {
 		"| Linux Debian (.deb) |",
 		"| Linux RPM (.rpm) |",
 		"| Linux portable tar.gz |",
-		"[Intel](https://github.com/yezihack/lanbeam/releases/download/v1.2.0/LanBeam-1.2.0-darwin-x64.dmg)",
-		"[Apple silicon](https://github.com/yezihack/lanbeam/releases/download/v1.2.0/LanBeam-1.2.0-darwin-arm64.dmg)",
-		"[All release assets](https://github.com/yezihack/lanbeam/releases/tag/v1.2.0)",
+		"[Intel](https://github.com/bailicode/lan-beam/releases/download/v1.2.0/LanBeam-1.2.0-darwin-x64.dmg)",
+		"[Apple silicon](https://github.com/bailicode/lan-beam/releases/download/v1.2.0/LanBeam-1.2.0-darwin-arm64.dmg)",
+		"[All release assets](https://github.com/bailicode/lan-beam/releases/tag/v1.2.0)",
 		"<details>",
 		"<summary>SHA-256 checksums</summary>",
 		"| File | SHA-256 |",
@@ -290,7 +290,7 @@ func TestGenerateReleaseNotesPreVTag(t *testing.T) {
 	tmp := t.TempDir()
 	const ver = "0.1.0-pre"
 	const tag = "pre-v0.1.0"
-	const repo = "yezihack/lanbeam"
+	const repo = "bailicode/lan-beam"
 
 	asset := "LanBeam-0.1.0-pre-windows-x64-Setup.exe"
 	if err := os.WriteFile(filepath.Join(tmp, asset), []byte("setup-bin"), 0o644); err != nil {
@@ -302,8 +302,8 @@ func TestGenerateReleaseNotesPreVTag(t *testing.T) {
 		t.Fatalf("generateReleaseNotes: %v", err)
 	}
 
-	wantLink := "https://github.com/yezihack/lanbeam/releases/download/pre-v0.1.0/LanBeam-0.1.0-pre-windows-x64-Setup.exe"
-	wantTag := "https://github.com/yezihack/lanbeam/releases/tag/pre-v0.1.0"
+	wantLink := "https://github.com/bailicode/lan-beam/releases/download/pre-v0.1.0/LanBeam-0.1.0-pre-windows-x64-Setup.exe"
+	wantTag := "https://github.com/bailicode/lan-beam/releases/tag/pre-v0.1.0"
 	if !strings.Contains(md, wantLink) {
 		t.Fatalf("expected pre-v download link %q in:\n%s", wantLink, md)
 	}
@@ -322,7 +322,7 @@ func TestGenerateReleaseNotesWithIntro(t *testing.T) {
 		t.Fatal(err)
 	}
 	intro := "**LanBeam** intro line\n\n## 核心亮点\n\n- Fast LAN transfer\n"
-	md, _, err := generateReleaseNotesWithIntro(tmp, "0.1.0-pre", "pre-v0.1.0", "yezihack/lanbeam", intro)
+	md, _, err := generateReleaseNotesWithIntro(tmp, "0.1.0-pre", "pre-v0.1.0", "bailicode/lan-beam", intro)
 	if err != nil {
 		t.Fatalf("generateReleaseNotesWithIntro: %v", err)
 	}
