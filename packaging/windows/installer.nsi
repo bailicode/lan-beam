@@ -90,15 +90,20 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 BailiCode (MIT)"
 ; Languages (MUST come after all page macros)
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Japanese"
 
 LangString SecCoreName ${LANG_SIMPCHINESE} "${APP_NAME} 主程序（必选）"
 LangString SecCoreName ${LANG_ENGLISH} "${APP_NAME} Core (Required)"
+LangString SecCoreName ${LANG_JAPANESE} "${APP_NAME} 本体（必須）"
 LangString SecDesktopName ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 LangString SecDesktopName ${LANG_ENGLISH} "Create Desktop Shortcut"
+LangString SecDesktopName ${LANG_JAPANESE} "デスクトップショートカットを作成"
 LangString LaunchNowText ${LANG_SIMPCHINESE} "立即启动 ${APP_NAME}"
 LangString LaunchNowText ${LANG_ENGLISH} "Launch ${APP_NAME} now"
+LangString LaunchNowText ${LANG_JAPANESE} "今すぐ ${APP_NAME} を起動"
 LangString StopRunningMsg ${LANG_SIMPCHINESE} "检测到 ${APP_NAME} 正在运行，正在请求退出..."
 LangString StopRunningMsg ${LANG_ENGLISH} "Stopping running ${APP_NAME} instance..."
+LangString StopRunningMsg ${LANG_JAPANESE} "実行中の ${APP_NAME} を終了しています..."
 
 !macro StopRunningApp
   FindWindow $0 "${TRAY_WND_CLASS}" ""

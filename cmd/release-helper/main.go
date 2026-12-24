@@ -34,10 +34,12 @@ const (
 const portableMarkerContent = `# Keep this file next to LanBeam to enable Portable Mode.
 # 保留此文件在 LanBeam 同级目录即可启用便携模式：
 # 配置与缓存将保存在旁边的 data/ 目录中，不在系统目录留痕。
+# このファイルを LanBeam と同じフォルダに置くとポータブルモードが有効になります：
+# 設定とキャッシュは隣の data/ フォルダに保存され、システム領域には書き込みません。
 `
 
-const portableReadmeContent = `LanBeam Portable Mode / 便携绿色版说明
-=====================================
+const portableReadmeContent = `LanBeam Portable Mode / 便携绿色版说明 / ポータブル版ガイド
+=========================================================
 
 中文说明：
 1. 本压缩包内置 LanBeam.portable 标记文件，解压到任意可写目录（如 U 盘）即可运行。
@@ -45,6 +47,13 @@ const portableReadmeContent = `LanBeam Portable Mode / 便携绿色版说明
 3. 也可以通过命令行参数强制开启便携模式：LanBeam --portable
 4. 如需升级版本，保留 data/ 目录并替换可执行文件（macOS 为 LanBeam.app）即可。
 5. Linux 首次运行如遇权限问题，请执行：chmod +x LanBeam && ./LanBeam
+
+日本語ガイド：
+1. 本アーカイブには LanBeam.portable マーカーファイルが含まれており、書き込み可能な任意のフォルダ（USB メモリなど）に展開してそのまま起動できます。
+2. ポータブルモードでは、設定ファイル (config.json) と WebView2 キャッシュは隣の data/ フォルダに保存され、OS のユーザーディレクトリには書き込みません。
+3. コマンドライン引数で強制的にポータブルモードを有効にすることもできます：LanBeam --portable
+4. アップグレード時は data/ フォルダを残したまま実行ファイル（macOS は LanBeam.app）を置き換えてください。
+5. Linux で初回起動時に実行権限が必要な場合は次を実行してください：chmod +x LanBeam && ./LanBeam
 
 English Guide:
 1. This archive includes the LanBeam.portable marker file. Extract to any writable folder (or USB drive) and run.

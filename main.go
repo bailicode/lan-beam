@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/bailicode/lan-beam/internal/desktop"
+	"github.com/bailicode/lan-beam/internal/i18n"
 	"github.com/bailicode/lan-beam/internal/share"
 )
 
@@ -61,9 +62,11 @@ var boolFlagNames = map[string]bool{
 // `lanbeam ./dir -p 7010` and `lanbeam -p 7010 ./dir` work with stdlib flag.
 func reorderFlagsAndPositional(args []string) []string {
 	var flags, positional []string
+	sawDoubleDash := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
+			sawDoubleDash = true
 			positional = append(positional, args[i+1:]...)
 			break
 		}
@@ -81,49 +84,127 @@ func reorderFlagsAndPositional(args []string) []string {
 		}
 		positional = append(positional, arg)
 	}
+	if sawDoubleDash {
+		flags = append(flags, "--")
+	}
 	return append(flags, positional...)
+}
+
+func normalizeLangFlag(raw, msgLang string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return "", nil
+	}
+	if norm, ok := i18n.Normalize(s); ok {
+		return norm, nil
+	}
+	return "", fmt.Errorf("%s", i18n.T(msgLang, "cli.err.invalid_lang", raw))
+}
+
+// prescanLangArg scans args for --lang / -lang (both "--lang ja" and "--lang=ja",
+// stopping at "--") before creating flag.FlagSet so --help prints localized text.
+func prescanLangArg(args []string) (string, error) {
+	resolved := ""
+	msgLang := func() string {
+		if resolved != "" {
+			return resolved
+		}
+		return i18n.DetectOSLanguage()
+	}
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || len(arg) == 1 {
+			continue
+		}
+		trimmed := strings.TrimPrefix(arg, "--")
+		if trimmed == arg {
+			trimmed = strings.TrimPrefix(arg, "-")
+		}
+		if trimmed == "" || strings.HasPrefix(trimmed, "-") {
+			continue
+		}
+		if name, val, hasEq := strings.Cut(trimmed, "="); hasEq {
+			if name == "lang" {
+				norm, err := normalizeLangFlag(val, msgLang())
+				if err != nil {
+					return "", err
+				}
+				resolved = norm
+			}
+			continue
+		}
+		if trimmed == "lang" {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s", i18n.T(msgLang(), "cli.err.missing_lang_value", arg))
+			}
+			i++
+			norm, err := normalizeLangFlag(args[i], msgLang())
+			if err != nil {
+				return "", err
+			}
+			resolved = norm
+			continue
+		}
+		if !boolFlagNames[trimmed] && i+1 < len(args) {
+			i++
+		}
+	}
+	return resolved, nil
 }
 
 func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 	cfg := cliConfig{explicit: make(map[string]bool)}
+	preLang, err := prescanLangArg(args)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.opts.Language = preLang
+	helpLang := i18n.Resolve(preLang)
+
 	fs := flag.NewFlagSet("LanBeam", flag.ContinueOnError)
 	fs.SetOutput(out)
 
-	fs.IntVar(&cfg.opts.Port, "port", share.DefaultPort, "监听端口（被占用自动顺延，连续 3 次仍占用则随机分配，0 为随机端口）")
-	fs.IntVar(&cfg.opts.Port, "p", share.DefaultPort, "监听端口（同 --port）")
-	fs.StringVar(&cfg.opts.Host, "host", share.DefaultHost, "绑定监听地址（默认 lan：自动绑定本机局域网私有 IP 与 127.0.0.1，严禁通配或公网地址）")
-	fs.StringVar(&cfg.opts.InboxDir, "inbox", "received", "实时流上传文件保存子目录（设为 . 表示存根目录）")
-	fs.StringVar(&cfg.opts.PIN, "pin", "", "可选访问口令（留空则免密直连）")
-	fs.BoolVar(&cfg.opts.ReadOnly, "readonly", false, "只读模式（禁止发消息、上传、新建目录与删除）")
-	fs.BoolVar(&cfg.opts.DirPaused, "pause-dir", false, "启动时暂停共享目录，仅开放实时收发流")
-	fs.BoolVar(&cfg.opts.AllowDelete, "allow-delete", false, "允许 Web 端物理删除宿主机共享目录内文件")
-	fs.BoolVar(&cfg.opts.Persist, "persist", false, "将实时消息流历史持久化到 .lanbeam/history.json")
-	fs.StringVar(&cfg.opts.Title, "title", "", "自定义网页标题（默认 LanBeam · 局域网快传）")
-	fs.BoolVar(&cfg.opts.OpenBrowser, "open", false, "CLI 模式下启动后自动打开本机默认浏览器")
-	fs.BoolVar(&cfg.opts.NoQR, "no-qr", false, "CLI 模式下不在终端打印二维码")
-	fs.BoolVar(&cfg.allowFirewall, "allow-firewall", false, "检测到 Windows 防火墙拦截时自动弹窗申请管理员权限一键放行")
-	fs.BoolVar(&cfg.cliMode, "cli", false, "以纯命令行模式运行（不打开桌面窗口或托盘）")
-	fs.BoolVar(&cfg.startInTray, "tray", false, "桌面模式下启动后直接驻留系统托盘")
-	fs.BoolVar(&cfg.portable, "portable", false, "便携模式：将配置与缓存保存在程序同级 data/ 目录")
-	fs.BoolVar(&cfg.noDeelevate, "no-deelevate", false, "禁用桌面端管理员权限自动降权重启")
-	fs.BoolVar(&cfg.noSingleInstance, "no-single-instance", false, "禁用桌面单实例互斥检查")
-	fs.BoolVar(&cfg.opts.Debug, "debug", false, "打印 HTTP 访问日志")
-	fs.BoolVar(&cfg.opts.Debug, "d", false, "打印 HTTP 访问日志（同 --debug）")
-	fs.BoolVar(&cfg.showVersion, "version", false, "打印版本号并退出")
-	fs.BoolVar(&cfg.showVersion, "v", false, "打印版本号并退出（同 --version）")
+	fs.IntVar(&cfg.opts.Port, "port", share.DefaultPort, i18n.T(helpLang, "cli.flag.port"))
+	fs.IntVar(&cfg.opts.Port, "p", share.DefaultPort, i18n.T(helpLang, "cli.flag.p"))
+	fs.StringVar(&cfg.opts.Host, "host", share.DefaultHost, i18n.T(helpLang, "cli.flag.host"))
+	fs.StringVar(&cfg.opts.InboxDir, "inbox", "received", i18n.T(helpLang, "cli.flag.inbox"))
+	fs.StringVar(&cfg.opts.PIN, "pin", "", i18n.T(helpLang, "cli.flag.pin"))
+	fs.BoolVar(&cfg.opts.ReadOnly, "readonly", false, i18n.T(helpLang, "cli.flag.readonly"))
+	fs.BoolVar(&cfg.opts.DirPaused, "pause-dir", false, i18n.T(helpLang, "cli.flag.pause_dir"))
+	fs.BoolVar(&cfg.opts.AllowDelete, "allow-delete", false, i18n.T(helpLang, "cli.flag.allow_delete"))
+	fs.BoolVar(&cfg.opts.Persist, "persist", false, i18n.T(helpLang, "cli.flag.persist"))
+	fs.StringVar(&cfg.opts.Title, "title", "", i18n.T(helpLang, "cli.flag.title"))
+	fs.StringVar(&cfg.opts.Language, "lang", "", i18n.T(helpLang, "cli.flag.lang"))
+	fs.BoolVar(&cfg.opts.OpenBrowser, "open", false, i18n.T(helpLang, "cli.flag.open"))
+	fs.BoolVar(&cfg.opts.NoQR, "no-qr", false, i18n.T(helpLang, "cli.flag.no_qr"))
+	fs.BoolVar(&cfg.allowFirewall, "allow-firewall", false, i18n.T(helpLang, "cli.flag.allow_firewall"))
+	fs.BoolVar(&cfg.cliMode, "cli", false, i18n.T(helpLang, "cli.flag.cli"))
+	fs.BoolVar(&cfg.startInTray, "tray", false, i18n.T(helpLang, "cli.flag.tray"))
+	fs.BoolVar(&cfg.portable, "portable", false, i18n.T(helpLang, "cli.flag.portable"))
+	fs.BoolVar(&cfg.noDeelevate, "no-deelevate", false, i18n.T(helpLang, "cli.flag.no_deelevate"))
+	fs.BoolVar(&cfg.noSingleInstance, "no-single-instance", false, i18n.T(helpLang, "cli.flag.no_single_instance"))
+	fs.BoolVar(&cfg.opts.Debug, "debug", false, i18n.T(helpLang, "cli.flag.debug"))
+	fs.BoolVar(&cfg.opts.Debug, "d", false, i18n.T(helpLang, "cli.flag.d"))
+	fs.BoolVar(&cfg.showVersion, "version", false, i18n.T(helpLang, "cli.flag.version"))
+	fs.BoolVar(&cfg.showVersion, "v", false, i18n.T(helpLang, "cli.flag.v"))
 
 	fs.Usage = func() {
-		fmt.Fprintf(out, "%s v%s - 极轻零依赖的局域网消息与文件/目录双向收发工具\n\n", appName, appVersion)
-		fmt.Fprintln(out, "用法:")
-		fmt.Fprintln(out, "  LanBeam                  # 默认启动极轻桌面端（托盘 + 窗口 + 兼容浏览器）")
-		fmt.Fprintln(out, "  LanBeam --cli [dir] [flags]")
-		fmt.Fprintln(out, "\n示例:")
+		fmt.Fprintf(out, "%s\n\n", i18n.T(helpLang, "cli.usage.header", appName, appVersion))
+		fmt.Fprintln(out, i18n.T(helpLang, "cli.usage.section_usage"))
+		fmt.Fprintln(out, i18n.T(helpLang, "cli.usage.desktop_line"))
+		fmt.Fprintln(out, i18n.T(helpLang, "cli.usage.cli_line"))
+		fmt.Fprintf(out, "\n%s\n", i18n.T(helpLang, "cli.usage.section_examples"))
 		fmt.Fprintln(out, "  LanBeam ./files")
 		fmt.Fprintln(out, "  LanBeam --tray")
 		fmt.Fprintln(out, "  LanBeam --portable")
+		fmt.Fprintln(out, "  LanBeam --lang en")
 		fmt.Fprintln(out, "  LanBeam --cli ./files -p 7010 --pin 1234")
 		fmt.Fprintln(out, "  LanBeam --cli --allow-firewall")
-		fmt.Fprintln(out, "\n选项:")
+		fmt.Fprintf(out, "\n%s\n", i18n.T(helpLang, "cli.usage.section_options"))
 		fs.PrintDefaults()
 	}
 
@@ -143,9 +224,15 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 		cfg.explicit[f.Name] = true
 	})
 
+	normLang, err := normalizeLangFlag(cfg.opts.Language, helpLang)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.opts.Language = normLang
+
 	rest := fs.Args()
 	if len(rest) > 1 {
-		return cfg, fmt.Errorf("最多只能指定 1 个共享目录，当前收到 %d 个: %v", len(rest), rest)
+		return cfg, fmt.Errorf("%s", i18n.T(helpLang, "cli.err.too_many_dirs", len(rest), rest))
 	}
 	cfg.opts.RootDir = "."
 	if len(rest) == 1 {
@@ -190,8 +277,16 @@ func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
 	if prefs.TrayIdleMinutes >= share.MinTrayIdlePauseMinutes && prefs.TrayIdleMinutes <= share.MaxTrayIdlePauseMinutes {
 		opts.TrayIdleMinutes = prefs.TrayIdleMinutes
 	}
-	if !cfg.explicit["title"] && prefs.Title != "" && prefs.Title != "百里工具箱-共享" {
+	if !cfg.explicit["title"] && !i18n.IsDefaultTitle(prefs.Title) {
 		opts.Title = prefs.Title
+	}
+	if !cfg.explicit["lang"] && prefs.Language != "" {
+		if norm, ok := i18n.Normalize(prefs.Language); ok {
+			opts.Language = norm
+		}
+	}
+	if opts.Language == "" {
+		opts.Language = i18n.DetectOSLanguage()
 	}
 	return opts
 }
@@ -210,7 +305,7 @@ func main() {
 	cfg, err := parseCLIArgs(os.Args[1:], os.Stderr)
 	if err != nil {
 		desktop.AttachParentConsole()
-		fmt.Fprintf(os.Stderr, "lanbeam 参数错误: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", i18n.T(cfg.opts.EffectiveLanguage(), "cli.err.args", err))
 		os.Exit(1)
 	}
 	if cfg.showHelp {
@@ -256,6 +351,7 @@ func runDesktop(cfg cliConfig) {
 		prefs.ConfigVersion = desktop.CurrentConfigVersion
 	}
 	opts := mergeDesktopPrefs(cfg, prefs)
+	lang := opts.EffectiveLanguage()
 
 	actions := share.HostActions{
 		PickFolder: desktop.PickFolder,
@@ -270,7 +366,7 @@ func runDesktop(cfg cliConfig) {
 	mgr, err := share.NewManager(opts, true, actions)
 	if err != nil {
 		desktop.AttachParentConsole()
-		fmt.Fprintf(os.Stderr, "lanbeam init error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", i18n.T(lang, "cli.err.init", err))
 		os.Exit(1)
 	}
 
@@ -280,7 +376,7 @@ func runDesktop(cfg cliConfig) {
 	st, err := mgr.Start(ctx)
 	if err != nil {
 		desktop.AttachParentConsole()
-		fmt.Fprintf(os.Stderr, "lanbeam start error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", i18n.T(lang, "cli.err.start", err))
 		os.Exit(1)
 	}
 	defer mgr.Close()
@@ -293,7 +389,7 @@ func runDesktop(cfg cliConfig) {
 	if err := desktop.Run(ctx, desktop.RunOptions{
 		Manager:            mgr,
 		StartInTray:        cfg.startInTray,
-		AppTitle:           "LanBeam · 局域网快传",
+		AppTitle:           i18n.ResolveTitle(opts.Title, lang),
 		WebViewDataDir:     storage.WebViewDataDir,
 		Portable:           storage.Portable,
 		InitialWindowState: prefs.WindowState(),
@@ -308,34 +404,39 @@ func runDesktop(cfg cliConfig) {
 }
 
 func runCLI(cfg cliConfig) {
-	srv, err := share.NewServer(cfg.opts)
+	opts := cfg.opts
+	lang := opts.EffectiveLanguage()
+	opts.Title = i18n.ResolveTitle(opts.Title, lang)
+
+	srv, err := share.NewServer(opts)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "lanbeam init error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", i18n.T(lang, "cli.err.init", err))
 		os.Exit(1)
 	}
 	norm := srv.Options()
+	lang = norm.EffectiveLanguage()
 
 	res, err := share.ListenLANWithFallback(norm.Host, norm.Port, share.DefaultPortFallbackAttempts, norm.Host == share.DefaultHost)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "lanbeam listen error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", i18n.T(lang, "cli.err.listen", err))
 		os.Exit(1)
 	}
 	actualPort := res.Port
 	ln := res.Listener()
 	if norm.Port != 0 && actualPort != norm.Port {
-		fmt.Printf("提示: 端口 %d 已被占用，已自动切换至端口 %d\n", norm.Port, actualPort)
+		fmt.Println(i18n.T(lang, "cli.msg.port_fallback", norm.Port, actualPort))
 	}
 
 	urls := res.URLs
 	primaryURL := urls[0].URL
 
-	printBanner(norm, actualPort, urls, res.BoundAddrs(), res.HasLoopback())
-	fw := handleFirewallCheck(norm.Host, actualPort, cfg.allowFirewall)
+	printBanner(os.Stdout, norm, actualPort, urls, res.BoundAddrs(), res.HasLoopback())
+	fw := handleFirewallCheck(norm.Host, actualPort, cfg.allowFirewall, lang)
 	srv.SetFirewallReport(fw)
 
 	if !norm.NoQR {
 		if qr, qrErr := share.EncodeQR(primaryURL); qrErr == nil {
-			fmt.Printf("\n手机扫码直连 (%s):\n", primaryURL)
+			fmt.Printf("\n%s\n", i18n.T(lang, "cli.msg.qr_header", primaryURL))
 			fmt.Print(qr.RenderTerminal(isTerminal(os.Stdout)))
 		}
 	}
@@ -344,86 +445,89 @@ func runCLI(cfg cliConfig) {
 		_ = share.OpenBrowser(primaryURL)
 	}
 
-	fmt.Println("\n按 Ctrl+C 停止服务...")
+	fmt.Printf("\n%s\n", i18n.T(lang, "cli.msg.press_ctrl_c"))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if err := srv.Serve(ctx, ln, urls); err != nil {
-		fmt.Fprintf(os.Stderr, "lanbeam server error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", i18n.T(lang, "cli.err.server", err))
 		os.Exit(1)
 	}
-	fmt.Printf("%s 已停止。\n", appName)
+	fmt.Println(i18n.T(lang, "cli.msg.stopped", appName))
 }
 
-func printBanner(opts share.Options, port int, urls []share.AddressInfo, boundAddrs []string, hasLoopback bool) {
-	modes := make([]string, 0, 4)
+func printBanner(out io.Writer, opts share.Options, port int, urls []share.AddressInfo, boundAddrs []string, hasLoopback bool) {
+	lang := opts.EffectiveLanguage()
+	title := i18n.ResolveTitle(opts.Title, lang)
+
+	modes := make([]string, 0, 5)
 	if opts.ReadOnly {
-		modes = append(modes, "只读模式")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.readonly"))
 	} else {
-		modes = append(modes, "双向收发")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.readwrite"))
 	}
 	if opts.DirPaused {
-		modes = append(modes, "共享目录已暂停")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.dir_paused"))
 	}
 	if opts.AllowDelete {
-		modes = append(modes, "允许删除磁盘文件")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.allow_delete"))
 	} else {
-		modes = append(modes, "禁止删磁盘文件")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.no_delete"))
 	}
 	if opts.PIN != "" {
-		modes = append(modes, "已启用 PIN 口令")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.pin_enabled"))
 	} else {
-		modes = append(modes, "免密直连")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.no_pin"))
 	}
 	if opts.Persist {
-		modes = append(modes, "消息持久化")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.persist"))
 	} else {
-		modes = append(modes, "消息仅存内存")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.memory_only"))
 	}
 
-	inboxDisplay := opts.InboxDir
-	if inboxDisplay == "" {
-		inboxDisplay = ". (共享根目录)"
-	} else {
-		inboxDisplay += "/ (按需创建)"
+	inboxDisplay := i18n.T(lang, "cli.banner.inbox_root")
+	if opts.InboxDir != "" {
+		inboxDisplay = i18n.T(lang, "cli.banner.inbox_on_demand", opts.InboxDir)
 	}
 
-	fmt.Println("=====================================================")
-	fmt.Printf("  %s v%s  -  局域网消息与文件综合收发\n", appName, opts.Version)
-	fmt.Println("=====================================================")
-	fmt.Printf("  共享目录 : %s\n", opts.RootDir)
-	fmt.Printf("  收件目录 : %s\n", inboxDisplay)
-	fmt.Printf("  运行模式 : %s\n", strings.Join(modes, " · "))
+	fmt.Fprintln(out, "=====================================================")
+	fmt.Fprintf(out, "  %s  (v%s) - %s\n", title, opts.Version, i18n.T(lang, "cli.banner.subtitle"))
+	fmt.Fprintln(out, "=====================================================")
+	fmt.Fprintln(out, i18n.T(lang, "cli.banner.root_dir", opts.RootDir))
+	fmt.Fprintln(out, i18n.T(lang, "cli.banner.inbox_dir", inboxDisplay))
+	fmt.Fprintln(out, i18n.T(lang, "cli.banner.run_mode", strings.Join(modes, " · ")))
 	if len(boundAddrs) > 0 {
-		fmt.Printf("  监听绑定 : %s\n", strings.Join(boundAddrs, ", "))
+		fmt.Fprintln(out, i18n.T(lang, "cli.banner.bound_addrs", strings.Join(boundAddrs, ", ")))
 	}
-	fmt.Println("  访问地址 :")
+	fmt.Fprintln(out, i18n.T(lang, "cli.banner.access_urls"))
 	for _, u := range urls {
 		tags := make([]string, 0, 2)
 		if u.Primary {
-			tags = append(tags, "推荐")
+			tags = append(tags, i18n.T(lang, "cli.banner.tag.primary"))
 		}
 		if u.Virtual {
-			tags = append(tags, "虚拟网卡")
+			tags = append(tags, i18n.T(lang, "cli.banner.tag.virtual"))
 		}
 		suffix := ""
 		if len(tags) > 0 {
 			suffix = " [" + strings.Join(tags, ", ") + "]"
 		}
-		fmt.Printf("    %s  (%s)%s\n", u.URL, u.Interface, suffix)
+		fmt.Fprintf(out, "    %s  (%s)%s\n", u.URL, u.Interface, suffix)
 	}
 	if hasLoopback && len(urls) > 0 && urls[0].IP != "127.0.0.1" {
-		fmt.Printf("    http://127.0.0.1:%d  (本机)\n", port)
+		fmt.Fprintf(out, "    http://127.0.0.1:%d  (%s)\n", port, i18n.T(lang, "cli.banner.loopback_label"))
 	}
 
-	primary := urls[0].URL
-	pinHeader := ""
-	if opts.PIN != "" {
-		pinHeader = ` -H "X-LanBeam-Pin: <PIN>"`
+	if len(urls) > 0 {
+		primary := urls[0].URL
+		pinHeader := ""
+		if opts.PIN != "" {
+			pinHeader = ` -H "X-LanBeam-Pin: <PIN>"`
+		}
+		fmt.Fprintln(out, i18n.T(lang, "cli.banner.curl_header"))
+		fmt.Fprintln(out, i18n.T(lang, "cli.banner.curl_message", pinHeader, primary))
+		fmt.Fprintln(out, i18n.T(lang, "cli.banner.curl_upload", pinHeader, primary))
 	}
-	fmt.Println("  curl 示例:")
-	fmt.Printf("    发消息 : curl%s -d \"hello\" %s/api/messages\n", pinHeader, primary)
-	fmt.Printf("    传文件 : curl%s -F \"file=@app.exe\" %s/api/upload\n", pinHeader, primary)
 }
 
 func isLoopbackHost(host string) bool {
@@ -439,19 +543,19 @@ func isTerminal(f *os.File) bool {
 	return (info.Mode() & os.ModeCharDevice) != 0
 }
 
-func printFirewallWarning(fw share.FirewallReport) {
-	fmt.Println()
-	fmt.Println("[!] 防火墙拦截预警:")
-	fmt.Printf("    %s\n", fw.Reason)
+func printFirewallWarning(out io.Writer, fw share.FirewallReport, lang string) {
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, i18n.T(lang, "cli.fw.warning_header"))
+	fmt.Fprintf(out, "    %s\n", fw.Reason)
 	if len(fw.FixCommands) > 0 {
-		fmt.Println("    手动放行命令:")
+		fmt.Fprintln(out, i18n.T(lang, "cli.fw.manual_commands"))
 		for _, cmdLine := range fw.FixCommands {
-			fmt.Printf("      %s\n", cmdLine)
+			fmt.Fprintf(out, "      %s\n", cmdLine)
 		}
 	}
 }
 
-func handleFirewallCheck(host string, port int, autoAllow bool) share.FirewallReport {
+func handleFirewallCheck(host string, port int, autoAllow bool, lang string) share.FirewallReport {
 	if isLoopbackHost(host) {
 		return share.FirewallReport{}
 	}
@@ -461,12 +565,12 @@ func handleFirewallCheck(host string, port int, autoAllow bool) share.FirewallRe
 		return fw
 	}
 
-	printFirewallWarning(fw)
+	printFirewallWarning(os.Stdout, fw, lang)
 
 	if runtime.GOOS == "windows" {
 		shouldApply := autoAllow
 		if !shouldApply && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
-			fmt.Print("    是否立即弹出管理员授权框 (UAC) 一键放行当前程序？[y/N]: ")
+			fmt.Print(i18n.T(lang, "cli.fw.uac_prompt"))
 			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 			ans := strings.ToLower(strings.TrimSpace(line))
 			if ans == "y" || ans == "yes" {
@@ -474,19 +578,19 @@ func handleFirewallCheck(host string, port int, autoAllow bool) share.FirewallRe
 			}
 		}
 		if shouldApply {
-			fmt.Println("    正在请求 Windows 管理员授权 (UAC) 放行防火墙...")
+			fmt.Println(i18n.T(lang, "cli.fw.uac_requesting"))
 			if err := share.ApplyFirewallAllow(exePath, port, fw); err != nil {
-				fmt.Printf("    [!] 自动放行未完成: %v\n", err)
+				fmt.Println(i18n.T(lang, "cli.fw.uac_failed", err))
 				return fw
 			}
 			fw = share.DiagnoseLANFirewall(exePath, port)
 			if !fw.Blocked {
-				fmt.Println("    [OK] 防火墙放行成功，局域网设备现在可直接访问。")
+				fmt.Println(i18n.T(lang, "cli.fw.uac_success"))
 			} else {
-				fmt.Println("    [!] 规则已写入，但防火墙自检仍提示可能受限，请核对上述手动命令。")
+				fmt.Println(i18n.T(lang, "cli.fw.uac_still_blocked"))
 			}
 		} else {
-			fmt.Println("    提示: 下次可直接附加 --allow-firewall 参数自动弹窗一键放行。")
+			fmt.Println(i18n.T(lang, "cli.fw.tip_flag"))
 		}
 	}
 
