@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const (
@@ -69,8 +70,8 @@ func (s *Server) relToRoot(absPath string) string {
 	return filepath.ToSlash(rel)
 }
 
-func buildBreadcrumbs(cleanRel string) []breadcrumb {
-	crumbs := []breadcrumb{{Name: "根目录", Path: ""}}
+func buildBreadcrumbs(cleanRel, lang string) []breadcrumb {
+	crumbs := []breadcrumb{{Name: i18n.T(lang, "server.files.root_breadcrumb"), Path: ""}}
 	if cleanRel == "" {
 		return crumbs
 	}
@@ -187,9 +188,10 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return less
 	})
 
+	reqLang := resolveRequestLang(r, s.GetLanguage())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path":        cleanRel,
-		"breadcrumbs": buildBreadcrumbs(cleanRel),
+		"breadcrumbs": buildBreadcrumbs(cleanRel, reqLang),
 		"entries":     entries,
 		"totalFiles":  totalFiles,
 		"totalDirs":   totalDirs,
@@ -899,7 +901,12 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 			if len(paths) > 0 {
 				relPath = paths[0]
 			}
-			displayName = fmt.Sprintf("%s 等 %d 项 (.zip)", path.Base(items[0].cleanRel), len(items))
+			hostLang := s.GetLanguage()
+			count := len(items)
+			if hostLang != i18n.LangZH && count > 1 {
+				count--
+			}
+			displayName = i18n.T(hostLang, "server.files.zip_multi", path.Base(items[0].cleanRel), count)
 		}
 		s.recordFileAccess(r, AccessActionZip, relPath, paths, displayName, 0)
 	}

@@ -17,10 +17,17 @@ import (
 	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
-const (
-	hostPausedMessage  = "宿主机已暂停局域网共享"
-	hostResumedMessage = "宿主机已恢复局域网共享"
-)
+func resolveRequestLang(r *http.Request, fallback string) string {
+	if r != nil {
+		if qLang := strings.TrimSpace(r.URL.Query().Get("lang")); qLang != "" {
+			if norm, ok := i18n.Normalize(qLang); ok {
+				return norm
+			}
+		}
+		return i18n.FromAcceptLanguage(r.Header.Get("Accept-Language"), fallback)
+	}
+	return i18n.Resolve(fallback)
+}
 
 // Server serves the LANBeam web UI, REST APIs, and SSE event stream.
 type Server struct {
@@ -259,7 +266,7 @@ func (s *Server) NotifyPausedAndDisconnectRemote(dirPaused bool) {
 	s.hub.BroadcastAndDisconnectRemote("host.status", map[string]any{
 		"paused":    true,
 		"dirPaused": dirPaused,
-		"message":   hostPausedMessage,
+		"message":   i18n.T(s.GetLanguage(), "server.msg.host_paused"),
 	})
 }
 
@@ -578,10 +585,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	// Close any race where a remote SSE request enters handleEvents as the host pauses sharing.
 	if s.isPaused() && !isLoopbackRequest(r) {
+		reqLang := resolveRequestLang(r, s.GetLanguage())
 		pausePayload, _ := json.Marshal(map[string]any{
 			"paused":    true,
 			"dirPaused": s.isDirPaused(),
-			"message":   hostPausedMessage,
+			"message":   i18n.T(reqLang, "server.msg.host_paused"),
 		})
 		_, _ = fmt.Fprintf(w, "event: host.status\ndata: %s\n\n", pausePayload)
 		flusher.Flush()

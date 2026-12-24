@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 // AddressInfo describes a reachable HTTP address for the running server.
@@ -148,13 +150,19 @@ func IsForbiddenWildcardHost(host string) bool {
 // ValidateAndNormalizeBindHost enforces the LAN-only bind security policy.
 // Empty, "lan", and "auto" normalize to DefaultHost ("lan"). Wildcard and public addresses are rejected.
 func ValidateAndNormalizeBindHost(host string) (string, error) {
+	return ValidateAndNormalizeBindHostForLang(host, "")
+}
+
+// ValidateAndNormalizeBindHostForLang validates host and formats security errors in lang.
+func ValidateAndNormalizeBindHostForLang(host, lang string) (string, error) {
 	h := strings.TrimSpace(host)
 	lower := strings.ToLower(h)
 	if lower == "" || lower == DefaultHost || lower == "auto" {
 		return DefaultHost, nil
 	}
+	resolvedLang := i18n.Resolve(lang)
 	if IsForbiddenWildcardHost(h) {
-		return "", fmt.Errorf("安全红线：严禁绑定通配地址 %q（会暴露到外网导致数据泄露），请使用 %q、127.0.0.1/::1 或局域网私有 IP", host, DefaultHost)
+		return "", errors.New(i18n.T(resolvedLang, "server.err.bind_wildcard", host, DefaultHost))
 	}
 	if lower == "localhost" {
 		return "127.0.0.1", nil
@@ -162,7 +170,7 @@ func ValidateAndNormalizeBindHost(host string) (string, error) {
 	clean := strings.Trim(h, "[]")
 	ip := net.ParseIP(clean)
 	if ip == nil {
-		return "", fmt.Errorf("安全红线：非法监听地址 %q，仅允许 %q、127.0.0.1/::1 或 RFC1918/ULA 局域网私有 IP", host, DefaultHost)
+		return "", errors.New(i18n.T(resolvedLang, "server.err.bind_invalid", host, DefaultHost))
 	}
 	if ip.IsLoopback() || isPrivateLANIP(ip) {
 		if ip4 := ip.To4(); ip4 != nil {
@@ -170,7 +178,7 @@ func ValidateAndNormalizeBindHost(host string) (string, error) {
 		}
 		return ip.String(), nil
 	}
-	return "", fmt.Errorf("安全红线：严禁绑定非局域网地址 %q（防止外网访问导致数据泄露），仅允许 %q、127.0.0.1/::1 或 RFC1918/ULA 局域网私有 IP", host, DefaultHost)
+	return "", errors.New(i18n.T(resolvedLang, "server.err.bind_non_lan", host, DefaultHost))
 }
 
 // DiscoverLANAddresses enumerates active private LAN IPv4 (RFC1918) addresses sorted with physical NICs first.
@@ -477,7 +485,7 @@ func (ml *multiListener) Addr() net.Addr {
 func listenSingleIP(ipStr string, port int) (net.Listener, int, error) {
 	ip := net.ParseIP(strings.Trim(strings.TrimSpace(ipStr), "[]"))
 	if ip == nil || ip.IsUnspecified() || (!ip.IsLoopback() && !isPrivateLANIP(ip)) {
-		return nil, 0, fmt.Errorf("安全红线：拒绝绑定非局域网/通配地址 %q", ipStr)
+		return nil, 0, errors.New(i18n.T("", "server.err.bind_refused", ipStr))
 	}
 	network := "tcp6"
 	bindIP := ip.String()

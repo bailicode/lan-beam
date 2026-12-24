@@ -25,6 +25,11 @@ func PickFolder(_ string) (string, error) {
 	return "", ErrUnsupported
 }
 
+// PickFolderWithTitle is not natively wired outside Windows; callers fall back to text input.
+func PickFolderWithTitle(_ string, _ string) (string, error) {
+	return "", ErrUnsupported
+}
+
 // OpenFolder opens dir using the OS default file manager.
 func OpenFolder(dir string) error {
 	var cmd *exec.Cmd

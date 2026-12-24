@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 func TestAnalyzeWindowsFirewallSilentBlock(t *testing.T) {
@@ -269,5 +271,138 @@ Action:                               Block
 	offRep := AnalyzeWindowsFirewallReader(profileOff, nil, exe, 7010)
 	if offRep.Blocked {
 		t.Fatalf("expected Blocked=false when firewall is OFF with nil reader, got %+v", offRep)
+	}
+}
+
+func TestAnalyzeWindowsFirewallLocalizedJapanese(t *testing.T) {
+	exe := `C:\Apps\lanbeam.exe`
+
+	// 1. Public profile with silent drop (BlockInbound + notification disabled)
+	profilePublicJA := `
+パブリック プロファイル 設定:
+----------------------------------------------------------------------
+状態                                  有効
+ファイアウォール ポリシー             ブロック,許可
+受信ユーザー通知                      無効
+`
+	rep := AnalyzeWindowsFirewallForLang(profilePublicJA, "", exe, 7010, i18n.LangJA)
+	if !rep.Blocked || !rep.SilentDrop || rep.Profile != "Public" {
+		t.Fatalf("JA public silent drop parse failed: %+v", rep)
+	}
+	if !strings.Contains(rep.Reason, "パブリック / Public") || !strings.Contains(rep.Reason, "7010") {
+		t.Fatalf("expected localized JA reason, got %q", rep.Reason)
+	}
+
+	// 2. Private profile with explicit program allow rule in Japanese netsh output
+	profilePrivateJA := `
+プライベート プロファイル 設定:
+----------------------------------------------------------------------
+状態                                  有効
+ファイアウォール ポリシー             BlockInbound,AllowOutbound
+受信ユーザー通知                      有効
+`
+	rulesAllowJA := `
+規則名:                               LANBeam
+----------------------------------------------------------------------
+有効:                                 はい
+方向:                                 受信
+プロファイル:                         ドメイン,プライベート,パブリック
+プロトコル:                           TCP
+ローカル ポート:                      任意
+プログラム:                           C:\Apps\lanbeam.exe
+操作:                                 許可
+`
+	if rep := AnalyzeWindowsFirewallForLang(profilePrivateJA, rulesAllowJA, exe, 7010, i18n.LangJA); rep.Blocked || rep.Profile != "Private" {
+		t.Fatalf("JA private allow rule parse failed: %+v", rep)
+	}
+
+	// 3. Domain profile with explicit block rule overriding port allow rule
+	profileDomainJA := `
+ドメイン プロファイル 設定:
+----------------------------------------------------------------------
+状態                                  有効
+ファイアウォール ポリシー             ブロック,許可
+受信ユーザー通知                      有効
+`
+	rulesBlockJA := `
+規則名:                               LANBeam Block JA
+----------------------------------------------------------------------
+有効:                                 はい
+方向:                                 受信
+プロファイル:                         ドメイン
+プロトコル:                           TCP
+ローカル ポート:                      任意
+プログラム:                           C:\Apps\lanbeam.exe
+操作:                                 ブロック
+
+規則名:                               LANBeam Port 7010
+----------------------------------------------------------------------
+有効:                                 はい
+方向:                                 受信
+プロファイル:                         ドメイン
+プロトコル:                           TCP
+ローカル ポート:                      7010
+プログラム:                           任意
+操作:                                 許可
+`
+	blockRep := AnalyzeWindowsFirewallForLang(profileDomainJA, rulesBlockJA, exe, 7010, i18n.LangJA)
+	if !blockRep.Blocked || !blockRep.ExplicitBlock || blockRep.Profile != "Domain" || blockRep.BlockRuleName != "LANBeam Block JA" {
+		t.Fatalf("JA domain explicit block parse failed: %+v", blockRep)
+	}
+	if !strings.Contains(blockRep.Reason, "ドメイン / Domain") || !strings.Contains(blockRep.Reason, "LANBeam Block JA") {
+		t.Fatalf("expected localized JA explicit block reason, got %q", blockRep.Reason)
+	}
+
+	// 4. Disabled rule (有効: いいえ) must not grant allow
+	rulesDisabledJA := `
+規則名:                               LANBeam Disabled
+----------------------------------------------------------------------
+有効:                                 いいえ
+方向:                                 受信
+プロファイル:                         プライベート
+プロトコル:                           TCP
+ローカル ポート:                      7010
+プログラム:                           任意
+操作:                                 許可
+`
+	if rep := AnalyzeWindowsFirewallForLang(profilePrivateJA, rulesDisabledJA, exe, 7010, i18n.LangEN); !rep.Blocked {
+		t.Fatalf("expected disabled JA allow rule to stay blocked, got %+v", rep)
+	} else if !strings.Contains(rep.Reason, "Private") || !strings.Contains(rep.Reason, "Windows Firewall") {
+		t.Fatalf("expected English localized reason, got %q", rep.Reason)
+	}
+
+	// 5. Firewall OFF (状態: 無効) short-circuits to Blocked=false
+	profileOffJA := `
+パブリック プロファイル 設定:
+状態                                  無効
+ファイアウォール ポリシー             ブロック,許可
+`
+	if rep := AnalyzeWindowsFirewallForLang(profileOffJA, rulesBlockJA, exe, 7010, i18n.LangJA); rep.Blocked || rep.Profile != "Public" {
+		t.Fatalf("expected JA firewall OFF to return Blocked=false, got %+v", rep)
+	}
+
+	// 6. Inbound Allow / Outbound Block ("許可,ブロック") must not falsely flag inbound as blocked
+	profileAllowInJA := `
+プライベート プロファイル 設定:
+状態                                  有効
+ファイアウォール ポリシー             許可,ブロック
+`
+	if rep := AnalyzeWindowsFirewallForLang(profileAllowInJA, "", exe, 7010, i18n.LangJA); rep.Blocked {
+		t.Fatalf("expected inbound-allow JA policy not to be blocked, got %+v", rep)
+	}
+
+	// 7. parseNetshRules parity with AnalyzeWindowsFirewallReader on Japanese fixture
+	parsed := parseNetshRules(rulesBlockJA)
+	if len(parsed) != 2 || parsed[0].name != "LANBeam Block JA" || parsed[1].localPort != "7010" || parsed[1].program != "任意" {
+		t.Fatalf("parseNetshRules JA mismatch: %+v", parsed)
+	}
+
+	// 8. Linux firewall diagnostic reasons localize across zh-CN / ja / en
+	ufwActive := "Status: active\n22/tcp ALLOW Anywhere\n"
+	repZH := AnalyzeLinuxFirewallForLang(ufwActive, "", "", 7010, i18n.LangZH)
+	repJA := AnalyzeLinuxFirewallForLang(ufwActive, "", "", 7010, i18n.LangJA)
+	repEN := AnalyzeLinuxFirewallForLang(ufwActive, "", "", 7010, i18n.LangEN)
+	if !strings.Contains(repZH.Reason, "防火墙") || !strings.Contains(repJA.Reason, "ファイアウォール") || !strings.Contains(repEN.Reason, "Linux firewall (ufw)") {
+		t.Fatalf("unexpected localized Linux ufw reasons: zh=%q ja=%q en=%q", repZH.Reason, repJA.Reason, repEN.Reason)
 	}
 }

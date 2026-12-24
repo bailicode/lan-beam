@@ -2,11 +2,12 @@ package share
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 // isTrackableActivityRequest reports whether an HTTP request counts as real host/client usage
@@ -157,16 +158,13 @@ func (m *Manager) onTrayIdleTimerFired(gen uint64) {
 	srv := m.server
 	status := m.statusLocked()
 	minutes := m.opts.TrayIdleMinutes
-	onStatusChanged := m.actions.OnStatusChanged
 	onAutoPaused := m.actions.OnAutoPaused
 	m.mu.Unlock()
 
 	if srv != nil {
 		srv.NotifyPausedAndDisconnectRemote(status.DirPaused)
 	}
-	if onStatusChanged != nil {
-		onStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	if onAutoPaused != nil {
 		onAutoPaused(minutes)
 	}
@@ -176,13 +174,14 @@ func (m *Manager) onTrayIdleTimerFired(gen uint64) {
 // (passing minutes == 0 keeps the current timeout).
 func (m *Manager) SetTrayIdleAutoPause(enabled bool, minutes int) (HostStatus, error) {
 	if minutes != 0 && (minutes < MinTrayIdlePauseMinutes || minutes > MaxTrayIdlePauseMinutes) {
-		return HostStatus{}, fmt.Errorf("空闲暂停时间须为 %d~%d 分钟", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes)
+		return HostStatus{}, errors.New(i18n.T(m.effectiveLang(), "server.err.idle_minutes_range", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes))
 	}
 
 	m.mu.Lock()
 	if m.closed {
+		lang := m.opts.EffectiveLanguage()
 		m.mu.Unlock()
-		return HostStatus{}, errors.New("manager is closed")
+		return HostStatus{}, errors.New(i18n.T(lang, "server.err.manager_closed"))
 	}
 	prevDisabled := m.opts.TrayIdleAutoPauseDisabled
 	prevMinutes := m.opts.TrayIdleMinutes
@@ -197,7 +196,6 @@ func (m *Manager) SetTrayIdleAutoPause(enabled bool, minutes int) (HostStatus, e
 	status := m.statusLocked()
 	savedOpts := m.opts
 	onConfigChanged := m.actions.OnConfigChanged
-	onStatusChanged := m.actions.OnStatusChanged
 	m.mu.Unlock()
 
 	if changed {
@@ -212,9 +210,7 @@ func (m *Manager) SetTrayIdleAutoPause(enabled bool, minutes int) (HostStatus, e
 		if onConfigChanged != nil {
 			onConfigChanged(savedOpts)
 		}
-		if onStatusChanged != nil {
-			onStatusChanged(status)
-		}
+		m.notifyStatusChanged(status)
 	}
 	return status, nil
 }

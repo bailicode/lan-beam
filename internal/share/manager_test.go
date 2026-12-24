@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 func newTestManager(t *testing.T, root string, optsMod func(*Options), actions HostActions) *Manager {
@@ -1763,5 +1765,219 @@ func TestEmbeddedWebUIMobileTopbarGuardrails(t *testing.T) {
 		if !strings.Contains(css, needle) {
 			t.Errorf("embedded style.css missing mobile topbar guardrail %q", needle)
 		}
+	}
+}
+
+func TestManagerPausedHTMLLocalizationAndNoHostSecretLeaks(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestManager(t, dir, func(o *Options) {
+		o.Language = i18n.LangZH
+	}, HostActions{})
+	m.SetPaused(true)
+	h := m.Handler()
+
+	cases := []struct {
+		name           string
+		target         string
+		acceptLanguage string
+		wantHTMLLang   string
+		wantTitle      string
+		wantBadge      string
+		wantButton     string
+	}{
+		{
+			name:           "Accept-Language Japanese",
+			target:         "/",
+			acceptLanguage: "ja-JP,ja;q=0.9,en;q=0.5",
+			wantHTMLLang:   `<html lang="ja">`,
+			wantTitle:      "<title>LanBeam · LAN 高速共有 - 共有を一時停止中</title>",
+			wantBadge:      `<span id="badge-text">共有を一時停止中</span>`,
+			wantButton:     `>今すぐ再確認</button>`,
+		},
+		{
+			name:           "Accept-Language English",
+			target:         "/",
+			acceptLanguage: "en-US,en;q=0.9",
+			wantHTMLLang:   `<html lang="en">`,
+			wantTitle:      "<title>LanBeam · LAN Fast Share - Sharing Paused</title>",
+			wantBadge:      `<span id="badge-text">Sharing Paused</span>`,
+			wantButton:     `>Check Now</button>`,
+		},
+		{
+			name:           "Query param ?lang=ja overrides Accept-Language",
+			target:         "/?lang=ja",
+			acceptLanguage: "en-US,en;q=0.9",
+			wantHTMLLang:   `<html lang="ja">`,
+			wantTitle:      "<title>LanBeam · LAN 高速共有 - 共有を一時停止中</title>",
+			wantBadge:      `<span id="badge-text">共有を一時停止中</span>`,
+			wantButton:     `>今すぐ再確認</button>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			req.RemoteAddr = "192.168.1.44:54001"
+			req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*")
+			if tc.acceptLanguage != "" {
+				req.Header.Set("Accept-Language", tc.acceptLanguage)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("GET %s status = %d, want 503", tc.target, rec.Code)
+			}
+			body := rec.Body.String()
+			for _, needle := range []string{
+				tc.wantHTMLLang,
+				tc.wantTitle,
+				tc.wantBadge,
+				tc.wantButton,
+				`"Hiragino Kaku Gothic ProN"`,
+				`"Yu Gothic UI"`,
+				`"Meiryo"`,
+				`localStorage.getItem(STORAGE_KEY)`,
+				`'lanbeam_lang'`,
+				`navigator.language`,
+				`data-lang="zh-CN"`,
+				`data-lang="ja"`,
+				`data-lang="en"`,
+			} {
+				if !strings.Contains(body, needle) {
+					t.Errorf("paused HTML missing %q", needle)
+				}
+			}
+		})
+	}
+
+	// Paused /api/info localizes message via Accept-Language and still leaks no host secrets.
+	infoReq := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	infoReq.RemoteAddr = "192.168.1.44:54002"
+	infoReq.Header.Set("Accept-Language", "ja-JP,ja;q=0.9")
+	infoRec := httptest.NewRecorder()
+	h.ServeHTTP(infoRec, infoReq)
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("paused /api/info status = %d, want 200", infoRec.Code)
+	}
+	var info map[string]any
+	if err := json.Unmarshal(infoRec.Body.Bytes(), &info); err != nil {
+		t.Fatalf("decode paused /api/info: %v", err)
+	}
+	if info["paused"] != true {
+		t.Fatalf("paused /api/info paused = %v, want true", info["paused"])
+	}
+	if info["message"] != i18n.T(i18n.LangJA, "server.msg.host_paused") {
+		t.Fatalf("paused /api/info message = %v, want %q", info["message"], i18n.T(i18n.LangJA, "server.msg.host_paused"))
+	}
+	for _, forbidden := range []string{"hostMode", "rootDir", "urls", "firewall"} {
+		if _, leaked := info[forbidden]; leaked {
+			t.Fatalf("paused /api/info leaked %q", forbidden)
+		}
+	}
+
+	// Paused non-HTML API endpoint returns localized 503 HOST_PAUSED JSON.
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/files", nil)
+	apiReq.RemoteAddr = "192.168.1.44:54003"
+	apiReq.Header.Set("Accept-Language", "en-US")
+	apiRec := httptest.NewRecorder()
+	h.ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("paused /api/files = %d, want 503", apiRec.Code)
+	}
+	var apiErr map[string]any
+	if err := json.Unmarshal(apiRec.Body.Bytes(), &apiErr); err != nil {
+		t.Fatalf("decode paused /api/files error: %v", err)
+	}
+	if apiErr["code"] != "HOST_PAUSED" || apiErr["error"] != i18n.T(i18n.LangEN, "server.msg.host_paused") {
+		t.Fatalf("unexpected paused /api/files payload: %+v", apiErr)
+	}
+}
+
+func TestLocalizedBreadcrumbsZipLogAndJapaneseCancel(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("beta"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := newTestManager(t, dir, func(o *Options) {
+		o.Language = i18n.LangJA
+	}, HostActions{
+		PickFolder: func(_ string) (string, error) {
+			return "", errors.New("ユーザーがキャンセルしました")
+		},
+	})
+	h := m.Handler()
+
+	// Root breadcrumb localizes by Accept-Language (falling back to server language).
+	for _, tc := range []struct {
+		accept string
+		want   string
+	}{
+		{"", "ルート"},
+		{"en-US,en;q=0.9", "Root"},
+		{"zh-CN,zh;q=0.9", "根目录"},
+		{"ja-JP,ja;q=0.9", "ルート"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/files", nil)
+		req.RemoteAddr = "192.168.1.44:54010"
+		if tc.accept != "" {
+			req.Header.Set("Accept-Language", tc.accept)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/files (%q) = %d, want 200", tc.accept, rec.Code)
+		}
+		var body struct {
+			Breadcrumbs []breadcrumb `json:"breadcrumbs"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Breadcrumbs) == 0 || body.Breadcrumbs[0].Name != tc.want {
+			t.Errorf("Accept-Language %q root breadcrumb = %+v, want %q", tc.accept, body.Breadcrumbs, tc.want)
+		}
+	}
+
+	// Multi-item zip access log display name uses host language.
+	zipReq := httptest.NewRequest(http.MethodPost, "/api/zip", strings.NewReader(`{"paths":["a.txt","b.txt"]}`))
+	zipReq.RemoteAddr = "192.168.1.44:54011"
+	zipRec := httptest.NewRecorder()
+	h.ServeHTTP(zipRec, zipReq)
+	if zipRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/zip = %d, want 200", zipRec.Code)
+	}
+	logs := m.AccessLogs().Logs
+	if len(logs) == 0 || logs[0].Name != "a.txt 他 1 件 (.zip)" {
+		t.Fatalf("unexpected JA multi-item zip access log: %+v", logs)
+	}
+
+	// Japanese cancel error on /api/host/pick-folder is treated as canceled=true (HTTP 200).
+	pickReq := httptest.NewRequest(http.MethodPost, "/api/host/pick-folder", strings.NewReader(`{"apply":false}`))
+	pickReq.RemoteAddr = "127.0.0.1:54012"
+	pickReq.Header.Set("X-LanBeam-Host-Token", m.HostToken())
+	pickRec := httptest.NewRecorder()
+	h.ServeHTTP(pickRec, pickReq)
+	if pickRec.Code != http.StatusOK || !strings.Contains(pickRec.Body.String(), `"canceled":true`) {
+		t.Fatalf("JA cancel on /api/host/pick-folder = %d %s, want 200 canceled=true", pickRec.Code, pickRec.Body.String())
+	}
+
+	// SetStatusChangedHook fires on live SetLanguage alongside localized host errors and zip logs.
+	var hookedStatus HostStatus
+	m.SetStatusChangedHook(func(st HostStatus) {
+		hookedStatus = st
+	})
+	defer m.SetStatusChangedHook(nil)
+	if _, err := m.SetLanguage(i18n.LangEN); err != nil {
+		t.Fatalf("SetLanguage(en): %v", err)
+	}
+	if hookedStatus.Language != i18n.LangEN || hookedStatus.Title != i18n.DefaultTitleEN {
+		t.Fatalf("SetStatusChangedHook got %+v, want lang=%q title=%q", hookedStatus, i18n.LangEN, i18n.DefaultTitleEN)
+	}
+	if _, err := m.SetTrayIdleAutoPause(true, 9999); err == nil || !strings.Contains(err.Error(), "minutes") {
+		t.Fatalf("expected English idle minutes error after SetLanguage(en), got %v", err)
 	}
 }

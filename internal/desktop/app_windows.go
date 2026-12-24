@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/bailicode/lan-beam/internal/i18n"
 	"github.com/bailicode/lan-beam/internal/share"
 	"github.com/wailsapp/go-webview2/pkg/edge"
 	"github.com/wailsapp/go-webview2/webviewloader"
@@ -25,26 +26,27 @@ const (
 	trayWindowClass = "LANBeamTrayWindowClass"
 	mainWindowClass = "LANBeamMainWindowClass"
 
-	wmDestroy      = 0x0002
-	wmMove         = 0x0003
-	wmSize         = 0x0005
-	wmActivate     = 0x0006
-	wmClose        = 0x0010
-	wmGetMinMax    = 0x0024
-	wmCommand      = 0x0111
-	wmTimer        = 0x0113
-	wmNull         = 0x0000
-	wmSetIcon      = 0x0080
-	wmLButtonUp    = 0x0202
-	wmLBtnDblClk   = 0x0203
-	wmRButtonUp    = 0x0205
-	wmExitSizeMove = 0x0232
-	wmApp          = 0x8000
-	wmAppTrayIcon  = wmApp + 1
-	wmAppActivate  = wmApp + 2
-	wmAppReload    = wmApp + 3
-	wmAppQuit      = wmApp + 4
-	wmAppAutoPause = wmApp + 5
+	wmDestroy       = 0x0002
+	wmMove          = 0x0003
+	wmSize          = 0x0005
+	wmActivate      = 0x0006
+	wmClose         = 0x0010
+	wmGetMinMax     = 0x0024
+	wmCommand       = 0x0111
+	wmTimer         = 0x0113
+	wmNull          = 0x0000
+	wmSetIcon       = 0x0080
+	wmLButtonUp     = 0x0202
+	wmLBtnDblClk    = 0x0203
+	wmRButtonUp     = 0x0205
+	wmExitSizeMove  = 0x0232
+	wmApp           = 0x8000
+	wmAppTrayIcon   = wmApp + 1
+	wmAppActivate   = wmApp + 2
+	wmAppReload     = wmApp + 3
+	wmAppQuit       = wmApp + 4
+	wmAppAutoPause  = wmApp + 5
+	wmAppStatusSync = wmApp + 6
 
 	iconSmall = 0
 	iconBig   = 1
@@ -105,49 +107,49 @@ const (
 )
 
 var (
-	procRegisterClassExW        = user32DLL.NewProc("RegisterClassExW")
-	procCreateWindowExW         = user32DLL.NewProc("CreateWindowExW")
-	procDefWindowProcW          = user32DLL.NewProc("DefWindowProcW")
-	procDestroyWindow           = user32DLL.NewProc("DestroyWindow")
-	procShowWindow              = user32DLL.NewProc("ShowWindow")
-	procUpdateWindow            = user32DLL.NewProc("UpdateWindow")
-	procSetForegroundWindow     = user32DLL.NewProc("SetForegroundWindow")
-	procGetForegroundWindow     = user32DLL.NewProc("GetForegroundWindow")
-	procSetTimer                = user32DLL.NewProc("SetTimer")
-	procKillTimer               = user32DLL.NewProc("KillTimer")
-	procIsIconic                = user32DLL.NewProc("IsIconic")
-	procIsZoomed                = user32DLL.NewProc("IsZoomed")
-	procGetWindowRect           = user32DLL.NewProc("GetWindowRect")
-	procGetWindowPlacement      = user32DLL.NewProc("GetWindowPlacement")
-	procSystemParametersInfoW   = user32DLL.NewProc("SystemParametersInfoW")
-	procGetDpiForSystem         = user32DLL.NewProc("GetDpiForSystem")
-	procGetDpiForWindow         = user32DLL.NewProc("GetDpiForWindow")
-	procGetMessageW             = user32DLL.NewProc("GetMessageW")
-	procTranslateMessage        = user32DLL.NewProc("TranslateMessage")
-	procDispatchMessageW        = user32DLL.NewProc("DispatchMessageW")
-	procPostQuitMessage         = user32DLL.NewProc("PostQuitMessage")
-	procPostMessageW            = user32DLL.NewProc("PostMessageW")
-	procSendMessageW            = user32DLL.NewProc("SendMessageW")
-	procGetSystemMetrics        = user32DLL.NewProc("GetSystemMetrics")
-	procGetCursorPos            = user32DLL.NewProc("GetCursorPos")
-	procLoadCursorW             = user32DLL.NewProc("LoadCursorW")
-	procCreateIconFromResEx     = user32DLL.NewProc("CreateIconFromResourceEx")
-	procDestroyIcon             = user32DLL.NewProc("DestroyIcon")
-	procCreatePopupMenu         = user32DLL.NewProc("CreatePopupMenu")
-	procAppendMenuW             = user32DLL.NewProc("AppendMenuW")
-	procSetMenuDefaultItem      = user32DLL.NewProc("SetMenuDefaultItem")
-	procTrackPopupMenu          = user32DLL.NewProc("TrackPopupMenu")
-	procDestroyMenu             = user32DLL.NewProc("DestroyMenu")
-	procRegisterWindowMessageW  = user32DLL.NewProc("RegisterWindowMessageW")
-	procSetProcessDpiAwareness  = user32DLL.NewProc("SetProcessDpiAwarenessContext")
-	procGetModuleHandleW        = kernel32DLL.NewProc("GetModuleHandleW")
-	procShellNotifyIconW        = shell32DLL.NewProc("Shell_NotifyIconW")
-	procDwmSetWindowAttribute   = dwmapiDLL.NewProc("DwmSetWindowAttribute")
-	procRegGetValueW            = windows.NewLazySystemDLL("advapi32.dll").NewProc("RegGetValueW")
-	idcArrow                    = uintptr(32512)
-	taskbarCreatedMsg           uint32
-	desktopInstance             *winDesktopApp
-	defaultWebView2FallbackNote = "未检测到系统 WebView2 运行时，已自动在默认浏览器中打开工作台。"
+	procRegisterClassExW       = user32DLL.NewProc("RegisterClassExW")
+	procCreateWindowExW        = user32DLL.NewProc("CreateWindowExW")
+	procDefWindowProcW         = user32DLL.NewProc("DefWindowProcW")
+	procDestroyWindow          = user32DLL.NewProc("DestroyWindow")
+	procShowWindow             = user32DLL.NewProc("ShowWindow")
+	procUpdateWindow           = user32DLL.NewProc("UpdateWindow")
+	procSetWindowTextW         = user32DLL.NewProc("SetWindowTextW")
+	procSetForegroundWindow    = user32DLL.NewProc("SetForegroundWindow")
+	procGetForegroundWindow    = user32DLL.NewProc("GetForegroundWindow")
+	procSetTimer               = user32DLL.NewProc("SetTimer")
+	procKillTimer              = user32DLL.NewProc("KillTimer")
+	procIsIconic               = user32DLL.NewProc("IsIconic")
+	procIsZoomed               = user32DLL.NewProc("IsZoomed")
+	procGetWindowRect          = user32DLL.NewProc("GetWindowRect")
+	procGetWindowPlacement     = user32DLL.NewProc("GetWindowPlacement")
+	procSystemParametersInfoW  = user32DLL.NewProc("SystemParametersInfoW")
+	procGetDpiForSystem        = user32DLL.NewProc("GetDpiForSystem")
+	procGetDpiForWindow        = user32DLL.NewProc("GetDpiForWindow")
+	procGetMessageW            = user32DLL.NewProc("GetMessageW")
+	procTranslateMessage       = user32DLL.NewProc("TranslateMessage")
+	procDispatchMessageW       = user32DLL.NewProc("DispatchMessageW")
+	procPostQuitMessage        = user32DLL.NewProc("PostQuitMessage")
+	procPostMessageW           = user32DLL.NewProc("PostMessageW")
+	procSendMessageW           = user32DLL.NewProc("SendMessageW")
+	procGetSystemMetrics       = user32DLL.NewProc("GetSystemMetrics")
+	procGetCursorPos           = user32DLL.NewProc("GetCursorPos")
+	procLoadCursorW            = user32DLL.NewProc("LoadCursorW")
+	procCreateIconFromResEx    = user32DLL.NewProc("CreateIconFromResourceEx")
+	procDestroyIcon            = user32DLL.NewProc("DestroyIcon")
+	procCreatePopupMenu        = user32DLL.NewProc("CreatePopupMenu")
+	procAppendMenuW            = user32DLL.NewProc("AppendMenuW")
+	procSetMenuDefaultItem     = user32DLL.NewProc("SetMenuDefaultItem")
+	procTrackPopupMenu         = user32DLL.NewProc("TrackPopupMenu")
+	procDestroyMenu            = user32DLL.NewProc("DestroyMenu")
+	procRegisterWindowMessageW = user32DLL.NewProc("RegisterWindowMessageW")
+	procSetProcessDpiAwareness = user32DLL.NewProc("SetProcessDpiAwarenessContext")
+	procGetModuleHandleW       = kernel32DLL.NewProc("GetModuleHandleW")
+	procShellNotifyIconW       = shell32DLL.NewProc("Shell_NotifyIconW")
+	procDwmSetWindowAttribute  = dwmapiDLL.NewProc("DwmSetWindowAttribute")
+	procRegGetValueW           = windows.NewLazySystemDLL("advapi32.dll").NewProc("RegGetValueW")
+	idcArrow                   = uintptr(32512)
+	taskbarCreatedMsg          uint32
+	desktopInstance            *winDesktopApp
 )
 
 type wndClassExW struct {
@@ -220,6 +222,8 @@ type notifyIconDataW struct {
 type winDesktopApp struct {
 	mgr               *share.Manager
 	appTitle          string
+	fallbackTitle     string
+	lang              string
 	webviewDataDir    string
 	hInstance         uintptr
 	trayHwnd          uintptr
@@ -319,6 +323,32 @@ func copyUTF16(dst []uint16, s string) {
 	dst[n] = 0
 }
 
+func (a *winDesktopApp) currentLang() string {
+	if a.mgr != nil {
+		return i18n.Resolve(a.mgr.Status().Language)
+	}
+	return i18n.Resolve(a.lang)
+}
+
+func (a *winDesktopApp) syncStatusFromManager() {
+	if a.mgr == nil {
+		return
+	}
+	st := a.mgr.Status()
+	newLang := i18n.Resolve(st.Language)
+	newTitle := resolveDesktopTitle(st, a.fallbackTitle)
+	changed := newLang != a.lang || newTitle != a.appTitle
+	a.lang = newLang
+	a.appTitle = newTitle
+	setCurrentDesktopLanguage(newLang)
+	if changed && a.mainHwnd != 0 {
+		if titlePtr, err := windows.UTF16PtrFromString(newTitle); err == nil {
+			procSetWindowTextW.Call(a.mainHwnd, uintptr(unsafe.Pointer(titlePtr)))
+		}
+	}
+	a.updateTrayTooltip()
+}
+
 func (a *winDesktopApp) addTrayIcon() {
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
@@ -330,12 +360,12 @@ func (a *winDesktopApp) addTrayIcon() {
 	if nid.hIcon == 0 {
 		nid.hIcon = a.iconBig
 	}
-	tip := fmt.Sprintf("%s · %s", a.appTitle, a.mgr.PrimaryURL())
+	tip := formatTrayTooltip(a.currentLang(), a.appTitle, a.mgr.PrimaryURL(), a.mgr.IsPaused(), a.mgr.IsDirPaused())
 	copyUTF16(nid.szTip[:], tip)
 	procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 }
 
-func (a *winDesktopApp) updateTrayTip() {
+func (a *winDesktopApp) updateTrayTooltip() {
 	if a.trayHwnd == 0 {
 		return
 	}
@@ -344,12 +374,7 @@ func (a *winDesktopApp) updateTrayTip() {
 	nid.hWnd = a.trayHwnd
 	nid.uID = 1
 	nid.uFlags = nifTip
-	tip := fmt.Sprintf("%s · %s", a.appTitle, a.mgr.PrimaryURL())
-	if a.mgr.IsPaused() {
-		tip = fmt.Sprintf("%s · 服务已暂停", a.appTitle)
-	} else if a.mgr.IsDirPaused() {
-		tip = fmt.Sprintf("%s · 仅实时收发（目录已暂停）", a.appTitle)
-	}
+	tip := formatTrayTooltip(a.currentLang(), a.appTitle, a.mgr.PrimaryURL(), a.mgr.IsPaused(), a.mgr.IsDirPaused())
 	copyUTF16(nid.szTip[:], tip)
 	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
@@ -521,6 +546,7 @@ func (a *winDesktopApp) openAboutWindow() {
 }
 
 func (a *winDesktopApp) showMainWindowURL(targetURL string) {
+	a.syncStatusFromManager()
 	if a.mainHwnd != 0 {
 		a.mgr.SetInTray(false)
 		if ic, _, _ := procIsIconic.Call(a.mainHwnd); ic != 0 {
@@ -536,7 +562,8 @@ func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 	if err != nil || ver == "" {
 		a.mgr.SetInTray(true)
 		_ = share.OpenBrowser(a.mgr.HostLocalURL())
-		a.showBalloon(a.appTitle, defaultWebView2FallbackNote)
+		title, body := balloonWebView2Fallback(a.currentLang())
+		a.showBalloon(title, body)
 		return
 	}
 
@@ -675,7 +702,8 @@ func (a *winDesktopApp) destroyMainWindow(showHint bool) {
 
 	if showHint && !a.shownTrayHint && !a.quitting {
 		a.shownTrayHint = true
-		a.showBalloon(a.appTitle, "已最小化到系统托盘并释放界面内存，局域网共享仍在后台运行。点击托盘图标可重新打开，右键可退出。")
+		title, body := balloonTrayMinimized(a.currentLang())
+		a.showBalloon(title, body)
 	}
 }
 
@@ -696,38 +724,33 @@ func (a *winDesktopApp) showTrayMenu() {
 	}
 
 	st := a.mgr.Status()
-	addItem(menuOpenWindow, "打开主窗口", mfDefault)
-	procSetMenuDefaultItem.Call(menu, menuOpenWindow, 0)
-	addItem(menuOpenBrowser, "在浏览器中打开", 0)
-	addItem(0, "", mfSeparator)
-	addItem(menuPickFolder, "更换共享目录...", 0)
-	addItem(menuOpenFolder, "打开共享目录", 0)
-	addItem(menuCopyURL, "复制局域网地址", 0)
-	if st.DirPaused {
-		addItem(menuToggleDirPause, "恢复共享目录", 0)
-	} else {
-		addItem(menuToggleDirPause, "暂停共享目录（保留实时收发）", 0)
-	}
-	if st.Paused {
-		addItem(menuTogglePause, "恢复全部局域网共享", 0)
-	} else {
-		addItem(menuTogglePause, "暂停全部局域网共享", 0)
-	}
-	idleFlags := uintptr(0)
-	if st.TrayIdleAutoPause {
-		idleFlags = mfChecked
-	}
+	lang := i18n.Resolve(st.Language)
 	idleMins := st.TrayIdleMinutes
 	if idleMins <= 0 {
 		idleMins = share.DefaultTrayIdlePauseMinutes
 	}
-	addItem(menuToggleIdle, fmt.Sprintf("托盘空闲 %d 分钟自动暂停", idleMins), idleFlags)
+	labels := buildTrayMenuLabels(lang, st.Paused, st.DirPaused, idleMins)
+
+	addItem(menuOpenWindow, labels.OpenWindow, mfDefault)
+	procSetMenuDefaultItem.Call(menu, menuOpenWindow, 0)
+	addItem(menuOpenBrowser, labels.OpenBrowser, 0)
+	addItem(0, "", mfSeparator)
+	addItem(menuPickFolder, labels.PickFolder, 0)
+	addItem(menuOpenFolder, labels.OpenFolder, 0)
+	addItem(menuCopyURL, labels.CopyURL, 0)
+	addItem(menuToggleDirPause, labels.ToggleDirPause, 0)
+	addItem(menuTogglePause, labels.TogglePause, 0)
+	idleFlags := uintptr(0)
+	if st.TrayIdleAutoPause {
+		idleFlags = mfChecked
+	}
+	addItem(menuToggleIdle, labels.ToggleIdle, idleFlags)
 	if st.Firewall.Blocked {
-		addItem(menuAllowFW, "一键放行 Windows 防火墙", 0)
+		addItem(menuAllowFW, labels.AllowFirewall, 0)
 	}
 	addItem(0, "", mfSeparator)
-	addItem(menuAbout, "关于 LanBeam", 0)
-	addItem(menuQuit, "退出 LanBeam", 0)
+	addItem(menuAbout, labels.About, 0)
+	addItem(menuQuit, labels.Quit, 0)
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -749,8 +772,8 @@ func (a *winDesktopApp) showTrayMenu() {
 	case menuOpenBrowser:
 		_ = share.OpenBrowser(a.mgr.HostLocalURL())
 	case menuPickFolder:
-		go func(cur string) {
-			picked, err := PickFolder(cur)
+		go func(cur, dialogTitle string) {
+			picked, err := PickFolderWithTitle(cur, dialogTitle)
 			if err != nil || picked == "" {
 				return
 			}
@@ -758,34 +781,40 @@ func (a *winDesktopApp) showTrayMenu() {
 			if a.trayHwnd != 0 {
 				procPostMessageW.Call(a.trayHwnd, wmAppReload, 0, 0)
 			}
-		}(st.RootDir)
+		}(st.RootDir, folderPickerTitle(lang))
 	case menuOpenFolder:
 		_ = OpenFolder(st.RootDir)
 	case menuCopyURL:
-		if err := SetClipboardText(a.mgr.PrimaryURL()); err == nil {
-			a.showBalloon(a.appTitle, "已复制局域网地址："+a.mgr.PrimaryURL())
+		primaryURL := a.mgr.PrimaryURL()
+		if err := SetClipboardText(primaryURL); err == nil {
+			title, body := balloonURLCopied(lang, primaryURL)
+			a.showBalloon(title, body)
 		}
 	case menuToggleDirPause:
 		a.mgr.SetDirPaused(!st.DirPaused)
-		a.updateTrayTip()
+		a.updateTrayTooltip()
 	case menuTogglePause:
 		a.mgr.SetPaused(!st.Paused)
-		a.updateTrayTip()
+		a.updateTrayTooltip()
 	case menuToggleIdle:
 		nextEnabled := !st.TrayIdleAutoPause
 		if updated, err := a.mgr.SetTrayIdleAutoPause(nextEnabled, 0); err == nil {
 			if nextEnabled {
-				a.showBalloon(a.appTitle, fmt.Sprintf("已开启托盘空闲自动暂停（%d 分钟无使用将自动暂停全部共享）。", updated.TrayIdleMinutes))
+				title, body := balloonIdleEnabled(lang, updated.TrayIdleMinutes)
+				a.showBalloon(title, body)
 			} else {
-				a.showBalloon(a.appTitle, "已关闭托盘空闲自动暂停。")
+				title, body := balloonIdleDisabled(lang)
+				a.showBalloon(title, body)
 			}
 		}
 	case menuAllowFW:
 		go func() {
 			if _, err := a.mgr.AllowFirewall(); err == nil {
-				a.showBalloon(a.appTitle, "Windows 防火墙已放行，局域网设备现在可直接访问。")
+				title, body := balloonFirewallOK(a.currentLang())
+				a.showBalloon(title, body)
 			} else {
-				a.showBalloon(a.appTitle, "放行未完成："+err.Error())
+				title, body := balloonFirewallFail(a.currentLang(), err.Error())
+				a.showBalloon(title, body)
 			}
 		}()
 	case menuAbout:
@@ -834,7 +863,7 @@ func trayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			a.showMainWindow()
 			return 0
 		case wmAppReload:
-			a.updateTrayTip()
+			a.syncStatusFromManager()
 			if a.webviewReady && a.chromium != nil {
 				a.chromium.Navigate(a.mgr.HostLocalURL())
 			}
@@ -843,12 +872,16 @@ func trayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			a.quit()
 			return 0
 		case wmAppAutoPause:
-			a.updateTrayTip()
+			a.syncStatusFromManager()
 			mins := int(wParam)
 			if mins <= 0 {
 				mins = share.DefaultTrayIdlePauseMinutes
 			}
-			a.showBalloon(a.appTitle, fmt.Sprintf("进入托盘已空闲 %d 分钟，已自动暂停全部局域网共享。点击托盘菜单或打开主窗口可随时恢复。", mins))
+			title, body := balloonAutoPaused(a.currentLang(), mins)
+			a.showBalloon(title, body)
+			return 0
+		case wmAppStatusSync:
+			a.syncStatusFromManager()
 			return 0
 		case wmDestroy:
 			a.removeTrayIcon()
@@ -984,15 +1017,17 @@ func Run(ctx context.Context, opts RunOptions) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	title := opts.AppTitle
-	if title == "" {
-		title = "LanBeam · 局域网快传"
-	}
+	initStatus := opts.Manager.Status()
+	initLang := i18n.Resolve(initStatus.Language)
+	title := resolveDesktopTitle(initStatus, opts.AppTitle)
+	setCurrentDesktopLanguage(initLang)
 
 	initialWin := NormalizeWindowState(opts.InitialWindowState)
 	app := &winDesktopApp{
 		mgr:               opts.Manager,
 		appTitle:          title,
+		fallbackTitle:     opts.AppTitle,
+		lang:              initLang,
 		webviewDataDir:    opts.WebViewDataDir,
 		lastPort:          opts.Manager.Port(),
 		ctxCancel:         cancel,
@@ -1039,6 +1074,13 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 	})
 	defer app.mgr.SetAutoPausedHook(nil)
+	app.mgr.SetStatusChangedHook(func(st share.HostStatus) {
+		setCurrentDesktopLanguage(st.Language)
+		if app.trayHwnd != 0 && !app.quitting {
+			procPostMessageW.Call(app.trayHwnd, wmAppStatusSync, 0, 0)
+		}
+	})
+	defer app.mgr.SetStatusChangedHook(nil)
 
 	// Support external cancellation (e.g., OS signals in tests).
 	go func() {
