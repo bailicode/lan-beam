@@ -1,11 +1,14 @@
 package share
 
 import (
+	"encoding/json"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 func extractHTMLI18nKeys(html string) []string {
@@ -258,12 +261,35 @@ assert.strictEqual(i18n.resolveInitialLang({ hostMode: false, serverLang: 'zh-CN
 // t() interpolation and language switching
 i18n.setLang('zh-CN');
 assert.strictEqual(i18n.t('files.stats', { dirs: 2, files: 5 }), '2 文件夹 · 5 文件');
+assert.strictEqual(i18n.t('files.statsOneDir', { dirs: 1, files: 4 }), '1 文件夹 · 4 文件');
+assert.strictEqual(i18n.t('files.statsOneFile', { dirs: 2, files: 1 }), '2 文件夹 · 1 文件');
+assert.strictEqual(i18n.t('files.statsOneDirOneFile', { dirs: 1, files: 1 }), '1 文件夹 · 1 文件');
 i18n.setLang('ja');
 assert.strictEqual(i18n.t('files.stats', { dirs: 2, files: 5 }), '2 フォルダ · 5 ファイル');
+assert.strictEqual(i18n.t('files.statsOneDir', { dirs: 1, files: 4 }), '1 フォルダ · 4 ファイル');
+assert.strictEqual(i18n.t('files.statsOneFile', { dirs: 2, files: 1 }), '2 フォルダ · 1 ファイル');
+assert.strictEqual(i18n.t('files.statsOneDirOneFile', { dirs: 1, files: 1 }), '1 フォルダ · 1 ファイル');
 assert.strictEqual(i18n.t('access.toastDownload', { peer: 'iPhone', target: 'a.zip' }), 'iPhone が a.zip をダウンロードしました');
 i18n.setLang('en');
 assert.strictEqual(i18n.t('files.stats', { dirs: 2, files: 5 }), '2 folders · 5 files');
+assert.strictEqual(i18n.t('files.statsOneDir', { dirs: 1, files: 4 }), '1 folder · 4 files');
+assert.strictEqual(i18n.t('files.statsOneFile', { dirs: 2, files: 1 }), '2 folders · 1 file');
+assert.strictEqual(i18n.t('files.statsOneDirOneFile', { dirs: 1, files: 1 }), '1 folder · 1 file');
 assert.strictEqual(i18n.t('unknown.key.xyz'), 'unknown.key.xyz');
+
+// formatDirStats behavior in app.js
+const fmtMatch = appJs.match(/function formatDirStats\(totalDirs, totalFiles\) \{[\s\S]*?\n  \}/);
+assert.ok(fmtMatch, 'expected formatDirStats helper in app.js');
+const formatDirStats = new Function('t', fmtMatch[0] + '\nreturn formatDirStats;')((k, p) => i18n.t(k, p));
+i18n.setLang('en');
+assert.strictEqual(formatDirStats(1, 4), '1 folder · 4 files');
+assert.strictEqual(formatDirStats(2, 1), '2 folders · 1 file');
+assert.strictEqual(formatDirStats(1, 1), '1 folder · 1 file');
+assert.strictEqual(formatDirStats(0, 0), '0 folders · 0 files');
+i18n.setLang('zh-CN');
+assert.strictEqual(formatDirStats(1, 4), '1 文件夹 · 4 文件');
+i18n.setLang('ja');
+assert.strictEqual(formatDirStats(1, 4), '1 フォルダ · 4 ファイル');
 
 console.log('OK keys=' + baseKeys.length + ' html=' + htmlKeys.size + ' app=' + appKeys.size);
 `
@@ -320,5 +346,65 @@ console.log('OK ja-sensitive ' + cases.length + ' cases');
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Japanese sensitive.js checks failed: %v\noutput: %s", err, string(out))
+	}
+}
+
+func TestDefaultHostPausedMessagesCoverAllLocales(t *testing.T) {
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	appJS := string(appBytes)
+
+	re := regexp.MustCompile(`const DEFAULT_HOST_PAUSED_MESSAGES = new Set\(\[[\s\S]*?\]\);`)
+	block := re.FindString(appJS)
+	if block == "" {
+		t.Fatalf("failed to locate DEFAULT_HOST_PAUSED_MESSAGES in web/app.js")
+	}
+
+	keys := []string{
+		"server.msg.host_paused",
+		"server.msg.host_resumed",
+		"server.paused.desc",
+	}
+	expected := make([]string, 0, len(i18n.Supported)*len(keys))
+	for _, lang := range i18n.Supported {
+		for _, key := range keys {
+			msg := i18n.T(lang, key)
+			if msg == "" || msg == key {
+				t.Fatalf("missing catalog string for (%s, %s)", lang, key)
+			}
+			expected = append(expected, msg)
+			if !strings.Contains(block, "'"+msg+"'") && !strings.Contains(block, `"`+msg+`"`) {
+				t.Errorf("web/app.js DEFAULT_HOST_PAUSED_MESSAGES missing (%s, %s) = %q", lang, key, msg)
+			}
+		}
+	}
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		return
+	}
+	expectedJSON, err := json.Marshal(expected)
+	if err != nil {
+		t.Fatalf("marshal expected paused messages: %v", err)
+	}
+	script := `
+const assert = require('assert');
+const fs = require('fs');
+const appJs = fs.readFileSync('./web/app.js', 'utf8');
+const m = appJs.match(/const DEFAULT_HOST_PAUSED_MESSAGES = (new Set\(\[[\s\S]*?\]\));/);
+assert.ok(m, 'DEFAULT_HOST_PAUSED_MESSAGES Set not found in app.js');
+const set = new Function('return ' + m[1] + ';')();
+const expected = ` + string(expectedJSON) + `;
+for (const msg of expected) {
+  assert.strictEqual(set.has(msg), true, 'DEFAULT_HOST_PAUSED_MESSAGES missing: ' + msg);
+}
+assert.strictEqual(set.has('Custom maintenance notice'), false, 'custom pause message must not be treated as default');
+`
+	cmd := exec.Command(nodePath, "-e", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Node DEFAULT_HOST_PAUSED_MESSAGES check failed: %v\noutput: %s", err, string(out))
 	}
 }

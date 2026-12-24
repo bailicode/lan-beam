@@ -1833,6 +1833,7 @@ func TestManagerPausedHTMLLocalizationAndNoHostSecretLeaks(t *testing.T) {
 				tc.wantTitle,
 				tc.wantBadge,
 				tc.wantButton,
+				`:root:lang(ja)`,
 				`"Hiragino Kaku Gothic ProN"`,
 				`"Yu Gothic UI"`,
 				`"Meiryo"`,

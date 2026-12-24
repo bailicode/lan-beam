@@ -22,8 +22,22 @@
   }
 
   const DEFAULT_HOST_PAUSED_MESSAGES = new Set([
+    // zh-CN
     '宿主机当前已暂停局域网共享，请稍后再试或联系对方恢复共享。',
     '宿主机已暂停局域网共享',
+    '宿主机已恢复局域网共享',
+    // ja
+    'ホスト側で LAN 共有が一時停止されています。しばらくしてから再試行するか、ホストに再開を依頼してください。',
+    'ホストが現在LAN共有を一時停止しています。しばらく待ってから再試行するか、ホストに再開を依頼してください。',
+    'ホストが LAN 共有を一時停止しました',
+    'ホストが LAN 共有を再開しました',
+    'ホストがLAN共有を一時停止しています',
+    // en
+    'The host has paused LAN sharing. Please try again later or ask the host to resume sharing.',
+    'The host has paused LAN sharing. Please try again later or ask the host to resume.',
+    'LAN sharing has been paused by the host',
+    'LAN sharing has been resumed by the host',
+    'Host has paused LAN sharing',
   ]);
 
   // ---- State ----
@@ -1351,9 +1365,17 @@
     allChk.indeterminate = count > 0 && count < state.files.length;
   }
 
+  function formatDirStats(totalDirs, totalFiles) {
+    const params = { dirs: totalDirs, files: totalFiles };
+    if (totalDirs === 1 && totalFiles === 1) return t('files.statsOneDirOneFile', params);
+    if (totalDirs === 1) return t('files.statsOneDir', params);
+    if (totalFiles === 1) return t('files.statsOneFile', params);
+    return t('files.stats', params);
+  }
+
   function renderFiles(totalDirs, totalFiles) {
     state.lastDirTotals = { dirs: totalDirs, files: totalFiles };
-    $('dir-stats').textContent = t('files.stats', { dirs: totalDirs, files: totalFiles });
+    $('dir-stats').textContent = formatDirStats(totalDirs, totalFiles);
     const list = $('files-list');
     $('files-empty').classList.toggle('hidden', state.files.length > 0);
     const frag = document.createDocumentFragment();

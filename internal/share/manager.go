@@ -1061,6 +1061,10 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       --warning: #d97706;
       --warning-soft: #fffbeb;
       --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", Roboto, sans-serif;
+    }
+    :root:lang(ja) {
+      --font: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Segoe UI", Roboto, sans-serif;
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -1083,7 +1087,7 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       min-height: 100%%;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Microsoft YaHei", Roboto, sans-serif;
+      font-family: var(--font);
       font-size: 14px;
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
@@ -1192,6 +1196,7 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       border: none;
       background: var(--primary);
       color: #fff;
+      font-family: inherit;
       font-size: 14px;
       font-weight: 500;
       cursor: pointer;
