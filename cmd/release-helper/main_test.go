@@ -597,6 +597,11 @@ func TestReleaseWorkflowAndTemplatesGuardrails(t *testing.T) {
 		`$WINDIR\explorer.exe`,
 		`MUI_LANGUAGE "SimpChinese"`,
 		`MUI_LANGUAGE "English"`,
+		`MUI_LANGUAGE "Japanese"`,
+		`LangString SecCoreName ${LANG_JAPANESE}`,
+		`LangString SecDesktopName ${LANG_JAPANESE}`,
+		`LangString LaunchNowText ${LANG_JAPANESE}`,
+		`LangString StopRunningMsg ${LANG_JAPANESE}`,
 		"LANBeamTrayWindowClass",
 	)
 	nsiRaw, err := os.ReadFile(filepath.Join(root, "packaging/windows/installer.nsi"))
@@ -609,6 +614,10 @@ func TestReleaseWorkflowAndTemplatesGuardrails(t *testing.T) {
 	mustContain("packaging/macos/Info.plist.tmpl",
 		"<string>LanBeam</string>",
 		"<string>AppIcon</string>",
+		"<key>CFBundleLocalizations</key>",
+		"<string>zh_CN</string>",
+		"<string>ja</string>",
+		"<string>en</string>",
 		"__VERSION__",
 	)
 	mustContain("packaging/linux/nfpm.yaml.tmpl",
@@ -620,7 +629,19 @@ func TestReleaseWorkflowAndTemplatesGuardrails(t *testing.T) {
 	)
 	mustContain("packaging/linux/lanbeam.desktop",
 		"Name=LanBeam",
+		"Comment[zh_CN]=",
+		"Comment[ja]=",
 		"Exec=/usr/bin/LanBeam",
 		"Icon=lanbeam",
 	)
+	mustContain("scripts/release/package-macos.sh",
+		"ポータブルモード",
+		"日本語ガイド",
+	)
+	if !strings.Contains(portableMarkerContent, "ポータブルモード") {
+		t.Fatal("portableMarkerContent missing Japanese guidance")
+	}
+	if !strings.Contains(portableReadmeContent, "日本語ガイド") {
+		t.Fatal("portableReadmeContent missing Japanese guide section")
+	}
 }

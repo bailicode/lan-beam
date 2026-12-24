@@ -7,10 +7,17 @@ import (
 	"errors"
 	"os/exec"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 // DiagnoseLANFirewall inspects ufw and firewalld on Linux via read-only commands.
-func DiagnoseLANFirewall(_ string, port int) FirewallReport {
+func DiagnoseLANFirewall(exePath string, port int) FirewallReport {
+	return DiagnoseLANFirewallForLang(exePath, port, "")
+}
+
+// DiagnoseLANFirewallForLang inspects ufw and firewalld on Linux and formats Reason in lang.
+func DiagnoseLANFirewallForLang(_ string, port int, lang string) FirewallReport {
 	var ufwOut, fwState, fwPorts string
 
 	if _, err := exec.LookPath("ufw"); err == nil {
@@ -32,10 +39,15 @@ func DiagnoseLANFirewall(_ string, port int) FirewallReport {
 		fwPorts = string(out2)
 	}
 
-	return AnalyzeLinuxFirewall(ufwOut, fwState, fwPorts, port)
+	return AnalyzeLinuxFirewallForLang(ufwOut, fwState, fwPorts, port, lang)
 }
 
 // ApplyFirewallAllow is not automated on Linux; users should run the printed sudo command.
-func ApplyFirewallAllow(_ string, _ int, _ FirewallReport) error {
-	return errors.New("Linux 请手动执行提示中的 sudo ufw / sudo firewall-cmd 放行命令")
+func ApplyFirewallAllow(exePath string, port int, report FirewallReport) error {
+	return ApplyFirewallAllowForLang(exePath, port, report, "")
+}
+
+// ApplyFirewallAllowForLang returns a localized instruction error on Linux.
+func ApplyFirewallAllowForLang(_ string, _ int, _ FirewallReport, lang string) error {
+	return errors.New(i18n.T(lang, "firewall.err.linux_manual"))
 }

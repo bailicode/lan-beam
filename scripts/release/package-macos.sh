@@ -82,13 +82,23 @@ build_arch() {
 # Keep this file next to LanBeam.app to enable Portable Mode.
 # 保留此文件在 LanBeam.app 同级目录即可启用便携模式：
 # 配置与缓存将保存在旁边的 data/ 目录中，不在系统目录留痕。
+# このファイルを LanBeam.app と同じフォルダに置くとポータブルモードが有効になります：
+# 設定とキャッシュは隣の data/ フォルダに保存され、システム領域には書き込みません。
 EOF
     cp "${REPO_ROOT}/LICENSE" "${p_stage}/LICENSE"
     cat > "${p_stage}/README-Portable.txt" <<'EOF'
-LanBeam Portable Mode (macOS) / 便携绿色版说明
-=============================================
+LanBeam Portable Mode (macOS) / 便携绿色版说明 / ポータブル版ガイド
+=================================================================
 1. Keep LanBeam.portable next to LanBeam.app; config.json will be stored in ./data/.
 2. If Gatekeeper blocks first launch, run: xattr -cr LanBeam.app
+
+中文说明：
+1. 保持 LanBeam.portable 与 LanBeam.app 位于同一目录，配置 (config.json) 将保存在 ./data/。
+2. 若首次启动被 Gatekeeper 拦截，请执行：xattr -cr LanBeam.app
+
+日本語ガイド：
+1. LanBeam.portable を LanBeam.app と同じフォルダに置くと、設定 (config.json) は ./data/ に保存されます。
+2. 初回起動時に Gatekeeper でブロックされた場合は次を実行してください：xattr -cr LanBeam.app
 EOF
     ditto -c -k --sequesterRsrc --keepParent "$p_stage" "$portable_zip"
   else

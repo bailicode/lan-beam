@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -65,8 +66,18 @@ type shellItem struct {
 }
 
 // PickFolder opens a native Windows IFileOpenDialog configured for folder selection
-// on a dedicated STA thread so the WebView2 UI thread never blocks.
+// using the active desktop language title.
 func PickFolder(initialDir string) (string, error) {
+	return PickFolderWithTitle(initialDir, "")
+}
+
+// PickFolderWithTitle opens a native Windows IFileOpenDialog configured for folder selection
+// with an explicit dialog title on a dedicated STA thread so the WebView2 UI thread never blocks.
+func PickFolderWithTitle(initialDir, title string) (string, error) {
+	dialogTitle := strings.TrimSpace(title)
+	if dialogTitle == "" {
+		dialogTitle = folderPickerTitle(currentDesktopLanguage())
+	}
 	type result struct {
 		path string
 		err  error
@@ -103,7 +114,7 @@ func PickFolder(initialDir string) (string, error) {
 		}
 
 		// SetTitle (slot 17)
-		if titlePtr, err := windows.UTF16PtrFromString("选择 LanBeam 共享目录"); err == nil {
+		if titlePtr, err := windows.UTF16PtrFromString(dialogTitle); err == nil {
 			syscall.SyscallN(dlg.vtbl[17], uintptr(unsafe.Pointer(dlg)), uintptr(unsafe.Pointer(titlePtr)))
 		}
 

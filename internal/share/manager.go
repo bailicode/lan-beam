@@ -119,6 +119,7 @@ type Manager struct {
 	hostToken        string
 	enableHostAPI    bool
 	actions          HostActions
+	statusHook       func(HostStatus)
 	baseCtx          context.Context
 	closed           bool
 	exePath          string
@@ -149,15 +150,47 @@ func NewManager(opts Options, enableHostAPI bool, actions HostActions) (*Manager
 		exePath:       exePath,
 	}
 	if m.actions.DiagnoseFirewall == nil {
-		m.actions.DiagnoseFirewall = DiagnoseLANFirewall
+		m.actions.DiagnoseFirewall = func(exePath string, port int) FirewallReport {
+			return DiagnoseLANFirewallForLang(exePath, port, m.effectiveLang())
+		}
 	}
 	if m.actions.AllowFirewall == nil {
-		m.actions.AllowFirewall = ApplyFirewallAllow
+		m.actions.AllowFirewall = func(exePath string, port int, rep FirewallReport) error {
+			return ApplyFirewallAllowForLang(exePath, port, rep, m.effectiveLang())
+		}
 	}
 	if m.actions.OpenInBrowser == nil {
 		m.actions.OpenInBrowser = OpenBrowser
 	}
 	return m, nil
+}
+
+func (m *Manager) effectiveLang() string {
+	m.mu.RLock()
+	lang := m.opts.EffectiveLanguage()
+	m.mu.RUnlock()
+	return lang
+}
+
+// SetStatusChangedHook sets or clears an additional observer invoked on host status updates
+// (used by the desktop shell to refresh native window titles and tray tooltips live).
+func (m *Manager) SetStatusChangedHook(fn func(HostStatus)) {
+	m.mu.Lock()
+	m.statusHook = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyStatusChanged(status HostStatus) {
+	m.mu.RLock()
+	actionFn := m.actions.OnStatusChanged
+	hookFn := m.statusHook
+	m.mu.RUnlock()
+	if actionFn != nil {
+		actionFn(status)
+	}
+	if hookFn != nil {
+		hookFn(status)
+	}
 }
 
 func isLoopbackRequest(r *http.Request) bool {
@@ -294,8 +327,9 @@ func (m *Manager) newHTTPServer() *http.Server {
 func (m *Manager) Start(ctx context.Context) (HostStatus, error) {
 	m.mu.Lock()
 	if m.closed {
+		lang := m.opts.EffectiveLanguage()
 		m.mu.Unlock()
-		return HostStatus{}, errors.New("manager is closed")
+		return HostStatus{}, errors.New(i18n.T(lang, "server.err.manager_closed"))
 	}
 	m.baseCtx = ctx
 	opts := m.opts
@@ -340,9 +374,7 @@ func (m *Manager) Start(ctx context.Context) (HostStatus, error) {
 		}(bl.Listener)
 	}
 
-	if m.actions.OnStatusChanged != nil {
-		m.actions.OnStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	return status, nil
 }
 
@@ -426,8 +458,9 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 
 	m.mu.RLock()
 	if m.closed {
+		lang := m.opts.EffectiveLanguage()
 		m.mu.RUnlock()
-		return HostStatus{}, false, errors.New("manager is closed")
+		return HostStatus{}, false, errors.New(i18n.T(lang, "server.err.manager_closed"))
 	}
 	next := m.opts
 	next.DirPaused = m.dirPaused
@@ -471,7 +504,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	}
 	if patch.TrayIdleMinutes != nil {
 		if *patch.TrayIdleMinutes < MinTrayIdlePauseMinutes || *patch.TrayIdleMinutes > MaxTrayIdlePauseMinutes {
-			return HostStatus{}, false, fmt.Errorf("空闲暂停时间须为 %d~%d 分钟", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes)
+			return HostStatus{}, false, errors.New(i18n.T(next.EffectiveLanguage(), "server.err.idle_minutes_range", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes))
 		}
 		next.TrayIdleMinutes = *patch.TrayIdleMinutes
 	}
@@ -485,7 +518,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		} else {
 			norm, ok := i18n.Normalize(rawLang)
 			if !ok {
-				return HostStatus{}, false, fmt.Errorf("invalid language %q (supported: zh-CN, ja, en)", *patch.Language)
+				return HostStatus{}, false, errors.New(i18n.T(next.EffectiveLanguage(), "server.err.invalid_language", *patch.Language))
 			}
 			next.Language = norm
 			if patch.Title == nil && i18n.IsDefaultTitle(next.Title) {
@@ -495,6 +528,13 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	}
 	if patch.Title != nil {
 		next.Title = *patch.Title
+	}
+	if patch.Host != nil {
+		normHost, err := ValidateAndNormalizeBindHostForLang(next.Host, next.EffectiveLanguage())
+		if err != nil {
+			return HostStatus{}, false, err
+		}
+		next.Host = normHost
 	}
 
 	if err := next.Normalize(); err != nil {
@@ -528,9 +568,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		if m.actions.OnConfigChanged != nil {
 			m.actions.OnConfigChanged(savedOpts)
 		}
-		if m.actions.OnStatusChanged != nil {
-			m.actions.OnStatusChanged(status)
-		}
+		m.notifyStatusChanged(status)
 		return status, false, nil
 	}
 
@@ -601,9 +639,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	if m.actions.OnConfigChanged != nil {
 		m.actions.OnConfigChanged(savedOpts)
 	}
-	if m.actions.OnStatusChanged != nil {
-		m.actions.OnStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	return status, true, nil
 }
 
@@ -611,13 +647,14 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 func (m *Manager) SetLanguage(lang string) (HostStatus, error) {
 	norm, ok := i18n.Normalize(lang)
 	if !ok {
-		return HostStatus{}, fmt.Errorf("invalid language %q (supported: zh-CN, ja, en)", lang)
+		return HostStatus{}, errors.New(i18n.T(m.effectiveLang(), "server.err.invalid_language", lang))
 	}
 
 	m.mu.Lock()
 	if m.closed {
+		curLang := m.opts.EffectiveLanguage()
 		m.mu.Unlock()
-		return HostStatus{}, errors.New("manager is closed")
+		return HostStatus{}, errors.New(i18n.T(curLang, "server.err.manager_closed"))
 	}
 	m.opts.Language = norm
 	if i18n.IsDefaultTitle(m.opts.Title) {
@@ -631,7 +668,6 @@ func (m *Manager) SetLanguage(lang string) (HostStatus, error) {
 	status := m.statusLocked()
 	savedOpts := m.opts
 	onConfigChanged := m.actions.OnConfigChanged
-	onStatusChanged := m.actions.OnStatusChanged
 	m.mu.Unlock()
 
 	if srv != nil {
@@ -648,9 +684,7 @@ func (m *Manager) SetLanguage(lang string) (HostStatus, error) {
 	if onConfigChanged != nil {
 		onConfigChanged(savedOpts)
 	}
-	if onStatusChanged != nil {
-		onStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	return status, nil
 }
 
@@ -678,13 +712,11 @@ func (m *Manager) SetPaused(paused bool) HostStatus {
 				"dirPaused":         status.DirPaused,
 				"trayIdleAutoPause": status.TrayIdleAutoPause,
 				"trayIdleMinutes":   status.TrayIdleMinutes,
-				"message":           hostResumedMessage,
+				"message":           i18n.T(status.Language, "server.msg.host_resumed"),
 			})
 		}
 	}
-	if m.actions.OnStatusChanged != nil {
-		m.actions.OnStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	return status
 }
 
@@ -705,9 +737,7 @@ func (m *Manager) SetDirPaused(paused bool) HostStatus {
 	if changed && m.actions.OnConfigChanged != nil {
 		m.actions.OnConfigChanged(savedOpts)
 	}
-	if m.actions.OnStatusChanged != nil {
-		m.actions.OnStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	return status
 }
 
@@ -847,9 +877,7 @@ func (m *Manager) RefreshNetwork() HostStatus {
 		srv.SetURLs(urls)
 		srv.SetFirewallReport(fw)
 	}
-	if m.actions.OnStatusChanged != nil {
-		m.actions.OnStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	return status
 }
 
@@ -861,10 +889,11 @@ func (m *Manager) AllowFirewall() (HostStatus, error) {
 	fw := m.fw
 	exePath := m.exePath
 	allowFn := m.actions.AllowFirewall
+	lang := m.opts.EffectiveLanguage()
 	m.mu.RUnlock()
 
 	if allowFn == nil {
-		return m.Status(), errors.New("当前系统不支持自动放行防火墙")
+		return m.Status(), errors.New(i18n.T(lang, "firewall.err.unsupported"))
 	}
 	if err := allowFn(exePath, port, fw); err != nil {
 		return m.Status(), err
@@ -879,9 +908,7 @@ func (m *Manager) AllowFirewall() (HostStatus, error) {
 	if srv != nil {
 		srv.SetFirewallReport(nextFW)
 	}
-	if m.actions.OnStatusChanged != nil {
-		m.actions.OnStatusChanged(status)
-	}
+	m.notifyStatusChanged(status)
 	return status, nil
 }
 
@@ -899,10 +926,11 @@ func embeddedLogoSVG() string {
 	return pausedLogoSVG
 }
 
-func writePausedJSON(w http.ResponseWriter) {
+func writePausedJSON(w http.ResponseWriter, r *http.Request, hostLang string) {
+	reqLang := resolveRequestLang(r, hostLang)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-		"error":  hostPausedMessage,
+		"error":  i18n.T(reqLang, "server.msg.host_paused"),
 		"code":   "HOST_PAUSED",
 		"paused": true,
 	})
@@ -922,12 +950,82 @@ func shouldServePausedHTML(r *http.Request) bool {
 	return true
 }
 
-func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
-	t := strings.TrimSpace(title)
-	if t == "" {
-		t = "LanBeam · 局域网快传"
+type pausedLangPack struct {
+	Title       string `json:"title"`
+	PageTitle   string `json:"pageTitle"`
+	Badge       string `json:"badge"`
+	Desc        string `json:"desc"`
+	Waiting     string `json:"waiting"`
+	RetryBtn    string `json:"retryBtn"`
+	Resumed     string `json:"resumed"`
+	StillPaused string `json:"stillPaused"`
+	Unreachable string `json:"unreachable"`
+}
+
+func buildPausedLangPacks(title string) map[string]pausedLangPack {
+	packs := make(map[string]pausedLangPack, len(i18n.Supported))
+	for _, code := range i18n.Supported {
+		t := i18n.ResolveTitle(title, code)
+		packs[code] = pausedLangPack{
+			Title:       t,
+			PageTitle:   i18n.T(code, "server.paused.page_title", t),
+			Badge:       i18n.T(code, "server.paused.badge"),
+			Desc:        i18n.T(code, "server.paused.desc"),
+			Waiting:     i18n.T(code, "server.paused.waiting"),
+			RetryBtn:    i18n.T(code, "server.paused.retry_btn"),
+			Resumed:     i18n.T(code, "server.paused.resumed"),
+			StillPaused: i18n.T(code, "server.paused.still_paused"),
+			Unreachable: i18n.T(code, "server.paused.unreachable"),
+		}
 	}
-	escapedTitle := html.EscapeString(t)
+	return packs
+}
+
+func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang string) {
+	lang := resolveRequestLang(r, hostLang)
+	packs := buildPausedLangPacks(title)
+	cur := packs[lang]
+	if cur.Badge == "" {
+		lang = i18n.LangEN
+		cur = packs[lang]
+	}
+
+	hasReqLang := false
+	if r != nil {
+		if qLang := strings.TrimSpace(r.URL.Query().Get("lang")); qLang != "" {
+			if _, ok := i18n.Normalize(qLang); ok {
+				hasReqLang = true
+			}
+		}
+		if !hasReqLang && strings.TrimSpace(r.Header.Get("Accept-Language")) != "" {
+			hasReqLang = true
+		}
+	}
+
+	// Go's encoding/json escapes '<', '>', '&' as \u003c/\u003e/\u0026 so inline script injection is impossible.
+	packsJSON, _ := json.Marshal(packs)
+	initialLangJSON, _ := json.Marshal(lang)
+
+	escapedTitle := html.EscapeString(cur.Title)
+	escapedPageTitle := html.EscapeString(cur.PageTitle)
+	escapedBadge := html.EscapeString(cur.Badge)
+	escapedDesc := html.EscapeString(cur.Desc)
+	escapedWaiting := html.EscapeString(cur.Waiting)
+	escapedRetryBtn := html.EscapeString(cur.RetryBtn)
+
+	langBtnClass := func(code string) string {
+		if code == lang {
+			return "lang-btn active"
+		}
+		return "lang-btn"
+	}
+	langBtnPressed := func(code string) string {
+		if code == lang {
+			return "true"
+		}
+		return "false"
+	}
+
 	logo := embeddedLogoSVG()
 	logoBlock := ""
 	faviconTag := ""
@@ -945,11 +1043,11 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
 	}
 
 	page := fmt.Sprintf(`<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="%s">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>%s - 共享已暂停</title>
+  <title>%s</title>
   %s
   <style>
     :root {
@@ -985,17 +1083,48 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
       min-height: 100%%;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Microsoft YaHei", Roboto, sans-serif;
       font-size: 14px;
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+    }
+    .lang-switcher {
+      position: fixed;
+      top: 14px;
+      right: 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+      z-index: 10;
+    }
+    .lang-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .lang-btn:hover { color: var(--text); }
+    .lang-btn.active {
+      background: var(--primary);
+      color: #fff;
     }
     .screen {
       min-height: 100dvh;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 20px;
+      padding: 56px 20px 20px;
     }
     .card {
       width: 100%%;
@@ -1073,26 +1202,102 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
   </style>
 </head>
 <body>
+  <nav class="lang-switcher" aria-label="Language">
+    <button type="button" class="%s" data-lang="zh-CN" aria-pressed="%s">中文</button>
+    <button type="button" class="%s" data-lang="ja" aria-pressed="%s">日本語</button>
+    <button type="button" class="%s" data-lang="en" aria-pressed="%s">EN</button>
+  </nav>
   <main class="screen">
     <section class="card" role="status" aria-live="polite">
       %s
-      <div class="badge"><span class="dot"></span><span>共享已暂停</span></div>
-      <h1>%s</h1>
-      <p class="desc">宿主机当前已暂停局域网共享，请稍后再试或联系对方恢复共享。</p>
-      <p id="status-text" class="status">正在等待宿主机恢复共享，恢复后将自动刷新进入…</p>
-      <button id="retry-btn" type="button" class="btn">立即刷新检查</button>
+      <div class="badge"><span class="dot"></span><span id="badge-text">%s</span></div>
+      <h1 id="page-heading">%s</h1>
+      <p id="desc-text" class="desc">%s</p>
+      <p id="status-text" class="status">%s</p>
+      <button id="retry-btn" type="button" class="btn">%s</button>
     </section>
   </main>
   <script>
     (function () {
+      var PACKS = %s;
+      var SERVER_LANG = %s;
+      var HAS_REQ_LANG = %t;
+      var STORAGE_KEY = 'lanbeam_lang';
+      var badgeEl = document.getElementById('badge-text');
+      var headingEl = document.getElementById('page-heading');
+      var descEl = document.getElementById('desc-text');
       var statusEl = document.getElementById('status-text');
       var btn = document.getElementById('retry-btn');
+      var langBtns = document.querySelectorAll('.lang-btn');
+      var curLang = SERVER_LANG;
+      var statusMode = 'waiting';
+      var lastCheckTime = '';
       var checking = false;
+
+      function normLang(raw) {
+        if (!raw) return '';
+        var s = String(raw).trim().toLowerCase().replace(/_/g, '-');
+        if (s === 'zh' || s.indexOf('zh-') === 0) return 'zh-CN';
+        if (s === 'ja' || s === 'jp' || s.indexOf('ja-') === 0) return 'ja';
+        if (s === 'en' || s.indexOf('en-') === 0) return 'en';
+        return '';
+      }
+
+      function readStoredLang() {
+        try { return normLang(localStorage.getItem(STORAGE_KEY)); } catch (e) { return ''; }
+      }
+
+      function saveStoredLang(code) {
+        try { localStorage.setItem(STORAGE_KEY, code); } catch (e) {}
+      }
+
+      function readQueryLang() {
+        try {
+          var params = new URLSearchParams(window.location.search);
+          return normLang(params.get('lang'));
+        } catch (e) {
+          return '';
+        }
+      }
+
+      function renderStatus() {
+        var pack = PACKS[curLang] || PACKS['en'];
+        if (statusMode === 'resumed') {
+          statusEl.textContent = pack.resumed;
+        } else if (statusMode === 'still_paused') {
+          statusEl.textContent = pack.stillPaused.replace('%%s', lastCheckTime);
+        } else if (statusMode === 'unreachable') {
+          statusEl.textContent = pack.unreachable.replace('%%s', lastCheckTime);
+        } else {
+          statusEl.textContent = pack.waiting;
+        }
+      }
+
+      function applyLang(code, persist) {
+        var next = PACKS[code] ? code : 'en';
+        curLang = next;
+        if (persist) saveStoredLang(next);
+        var pack = PACKS[next];
+        document.documentElement.lang = next;
+        document.title = pack.pageTitle;
+        badgeEl.textContent = pack.badge;
+        headingEl.textContent = pack.title;
+        descEl.textContent = pack.desc;
+        btn.textContent = pack.retryBtn;
+        renderStatus();
+        for (var i = 0; i < langBtns.length; i++) {
+          var active = langBtns[i].getAttribute('data-lang') === next;
+          langBtns[i].classList.toggle('active', active);
+          langBtns[i].setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+      }
+
       function fmtTime() {
         var d = new Date();
         var pad = function (n) { return String(n).padStart(2, '0'); };
         return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
       }
+
       function check(manual) {
         if (checking) return;
         checking = true;
@@ -1104,17 +1309,22 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
           })
           .then(function (data) {
             if (data && data.paused === false) {
-              statusEl.textContent = '共享已恢复，正在进入工作台…';
+              statusMode = 'resumed';
+              renderStatus();
               window.location.reload();
               return;
             }
             if (manual) {
-              statusEl.textContent = '宿主机仍处于暂停状态（' + fmtTime() + ' 检查），请稍后再试';
+              statusMode = 'still_paused';
+              lastCheckTime = fmtTime();
+              renderStatus();
             }
           })
           .catch(function () {
             if (manual) {
-              statusEl.textContent = '暂无法连接宿主机（' + fmtTime() + ' 检查），正在继续等待…';
+              statusMode = 'unreachable';
+              lastCheckTime = fmtTime();
+              renderStatus();
             }
           })
           .finally(function () {
@@ -1122,6 +1332,18 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
             if (manual) btn.disabled = false;
           });
       }
+
+      for (var i = 0; i < langBtns.length; i++) {
+        langBtns[i].addEventListener('click', function () {
+          applyLang(this.getAttribute('data-lang'), true);
+        });
+      }
+
+      var initialLang = readQueryLang() || readStoredLang() || (!HAS_REQ_LANG ? normLang(navigator.language) : '') || SERVER_LANG;
+      if (initialLang && initialLang !== curLang) {
+        applyLang(initialLang, false);
+      }
+
       btn.addEventListener('click', function () { check(true); });
       document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'visible') check(false);
@@ -1130,7 +1352,23 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
     })();
   </script>
 </body>
-</html>`, escapedTitle, faviconTag, logoBlock, escapedTitle)
+</html>`,
+		html.EscapeString(lang),
+		escapedPageTitle,
+		faviconTag,
+		langBtnClass(i18n.LangZH), langBtnPressed(i18n.LangZH),
+		langBtnClass(i18n.LangJA), langBtnPressed(i18n.LangJA),
+		langBtnClass(i18n.LangEN), langBtnPressed(i18n.LangEN),
+		logoBlock,
+		escapedBadge,
+		escapedTitle,
+		escapedDesc,
+		escapedWaiting,
+		escapedRetryBtn,
+		string(packsJSON),
+		string(initialLangJSON),
+		hasReqLang,
+	)
 
 	_, _ = io.WriteString(w, page)
 }
@@ -1186,25 +1424,26 @@ func (m *Manager) Handler() http.Handler {
 
 		if paused && !isLoopbackRequest(r) {
 			if r.Method == http.MethodGet && r.URL.Path == "/api/info" {
+				reqLang := resolveRequestLang(r, lang)
 				w.Header().Set("Cache-Control", "no-store")
 				writeJSON(w, http.StatusOK, map[string]any{
 					"title":    title,
 					"language": lang,
 					"version":  version,
 					"paused":   true,
-					"message":  hostPausedMessage,
+					"message":  i18n.T(reqLang, "server.msg.host_paused"),
 				})
 				return
 			}
 			if shouldServePausedHTML(r) {
-				writePausedHTML(w, r, title)
+				writePausedHTML(w, r, title, lang)
 				return
 			}
-			writePausedJSON(w)
+			writePausedJSON(w, r, lang)
 			return
 		}
 		if h == nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "server not ready")
+			writeJSONError(w, http.StatusServiceUnavailable, i18n.T(lang, "server.err.not_ready"))
 			return
 		}
 		if isTrackableActivityRequest(r) {
@@ -1294,7 +1533,7 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 		mins := 0
 		if req.Minutes != nil {
 			if *req.Minutes < MinTrayIdlePauseMinutes || *req.Minutes > MaxTrayIdlePauseMinutes {
-				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("空闲暂停时间须为 %d~%d 分钟", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes))
+				writeJSONError(w, http.StatusBadRequest, i18n.T(m.effectiveLang(), "server.err.idle_minutes_range", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes))
 				return
 			}
 			mins = *req.Minutes
@@ -1314,13 +1553,16 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if m.actions.PickFolder == nil {
-			writeJSONError(w, http.StatusNotImplemented, "当前环境不支持原生文件夹选择框")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.pick_folder_unsupported"))
 			return
 		}
 		curDir := m.Status().RootDir
 		picked, err := m.actions.PickFolder(curDir)
 		if err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "cancel") || strings.Contains(err.Error(), "取消") {
+			if errors.Is(err, context.Canceled) ||
+				strings.Contains(strings.ToLower(err.Error()), "cancel") ||
+				strings.Contains(err.Error(), "取消") ||
+				strings.Contains(err.Error(), "キャンセル") {
 				writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
 				return
 			}
@@ -1343,7 +1585,7 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/open-folder":
 		if m.actions.OpenFolder == nil {
-			writeJSONError(w, http.StatusNotImplemented, "当前环境不支持打开本地目录")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.open_folder_unsupported"))
 			return
 		}
 		if err := m.actions.OpenFolder(m.Status().RootDir); err != nil {
@@ -1354,7 +1596,7 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/open-browser":
 		if m.actions.OpenInBrowser == nil {
-			writeJSONError(w, http.StatusNotImplemented, "当前环境不支持唤起浏览器")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.open_browser_unsupported"))
 			return
 		}
 		if err := m.actions.OpenInBrowser(m.HostLocalURL()); err != nil {
@@ -1377,7 +1619,7 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if m.actions.OpenInBrowser == nil {
-			writeJSONError(w, http.StatusNotImplemented, "当前环境不支持唤起浏览器")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.open_browser_unsupported"))
 			return
 		}
 		if err := m.actions.OpenInBrowser(target); err != nil {

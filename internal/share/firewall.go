@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 // FirewallReport summarizes whether the host firewall may block LAN inbound traffic.
@@ -34,12 +36,24 @@ type netshRule struct {
 
 // AnalyzeWindowsFirewall inspects `netsh advfirewall` outputs to detect silent or explicit inbound blocks.
 func AnalyzeWindowsFirewall(profileOut, rulesOut, exePath string, port int) FirewallReport {
-	return AnalyzeWindowsFirewallReader(profileOut, strings.NewReader(rulesOut), exePath, port)
+	return AnalyzeWindowsFirewallForLang(profileOut, rulesOut, exePath, port, "")
+}
+
+// AnalyzeWindowsFirewallForLang inspects `netsh advfirewall` outputs and formats Reason in lang.
+func AnalyzeWindowsFirewallForLang(profileOut, rulesOut, exePath string, port int, lang string) FirewallReport {
+	return AnalyzeWindowsFirewallReaderForLang(profileOut, strings.NewReader(rulesOut), exePath, port, lang)
 }
 
 // AnalyzeWindowsFirewallReader streams `netsh advfirewall firewall show rule` output line-by-line
 // to avoid materializing multi-megabyte rule dumps in memory during startup.
 func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exePath string, port int) FirewallReport {
+	return AnalyzeWindowsFirewallReaderForLang(profileOut, rulesReader, exePath, port, "")
+}
+
+// AnalyzeWindowsFirewallReaderForLang streams `netsh advfirewall firewall show rule` output line-by-line
+// and formats diagnostic messages in lang.
+func AnalyzeWindowsFirewallReaderForLang(profileOut string, rulesReader io.Reader, exePath string, port int, lang string) FirewallReport {
+	resolvedLang := i18n.Resolve(lang)
 	profile, stateOn, blockInbound, silentDrop := parseCurrentProfile(profileOut)
 	if !stateOn {
 		return FirewallReport{Blocked: false, Profile: profile}
@@ -74,7 +88,7 @@ func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exeP
 		}
 
 		ruleProg := normalizeWinPath(r.program)
-		progIsAny := ruleProg == "" || ruleProg == "any" || ruleProg == "任何"
+		progIsAny := isAnyValue(ruleProg)
 		progMatchesExe := normExe != "" && ruleProg == normExe
 
 		if isBlockAction(r.action) {
@@ -100,46 +114,7 @@ func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exeP
 			cur = nil
 		}
 		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				flush()
-				continue
-			}
-			if strings.HasPrefix(line, "---") {
-				continue
-			}
-			key, val, ok := splitNetshKV(line)
-			if !ok {
-				key, val, ok = splitProfileColumns(line)
-			}
-			if !ok {
-				continue
-			}
-			kl := strings.ToLower(key)
-			if kl == "rule name" || key == "规则名称" {
-				flush()
-				cur = &netshRule{name: val}
-				continue
-			}
-			if cur == nil {
-				continue
-			}
-			switch {
-			case kl == "enabled" || key == "已启用":
-				cur.enabled = val
-			case kl == "direction" || key == "方向":
-				cur.direction = val
-			case kl == "profiles" || key == "配置文件":
-				cur.profiles = val
-			case kl == "protocol" || key == "协议":
-				cur.protocol = val
-			case kl == "localport" || key == "本地端口":
-				cur.localPort = val
-			case kl == "program" || key == "程序":
-				cur.program = val
-			case kl == "action" || key == "操作":
-				cur.action = val
-			}
+			applyNetshRuleLine(&cur, flush, scanner.Text())
 		}
 		flush()
 	}
@@ -156,7 +131,7 @@ func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exeP
 			blockRuleName = "lanbeam"
 		}
 		report.BlockRuleName = blockRuleName
-		report.Reason = fmt.Sprintf("检测到当前程序 (%s) 存在显式入站阻止规则 %q（在 %s 配置下优先级高于允许规则）", exePath, blockRuleName, displayProfile(profile))
+		report.Reason = i18n.T(resolvedLang, "firewall.reason.win_explicit_block", exePath, blockRuleName, displayProfile(profile, resolvedLang))
 		report.FixCommands = []string{
 			fmt.Sprintf(`netsh advfirewall firewall delete rule name="%s" program="%s"`, blockRuleName, exePath),
 			fmt.Sprintf(`netsh advfirewall firewall add rule name="LANBeam" dir=in action=allow program="%s" enable=yes profile=any remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`, exePath),
@@ -167,9 +142,9 @@ func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exeP
 	if blockInbound && !hasAllow {
 		report.Blocked = true
 		if silentDrop {
-			report.Reason = fmt.Sprintf("Windows 防火墙 (%s) 已开启「阻止入站」且禁用了弹窗提醒，当前程序与端口 %d 均无入站放行规则，局域网设备会被静默拒绝", displayProfile(profile), port)
+			report.Reason = i18n.T(resolvedLang, "firewall.reason.win_silent_drop", displayProfile(profile, resolvedLang), port)
 		} else {
-			report.Reason = fmt.Sprintf("Windows 防火墙 (%s) 已开启「阻止入站」，当前程序与端口 %d 均无入站放行规则", displayProfile(profile), port)
+			report.Reason = i18n.T(resolvedLang, "firewall.reason.win_block_inbound", displayProfile(profile, resolvedLang), port)
 		}
 		cmds := make([]string, 0, 2)
 		if exePath != "" {
@@ -214,13 +189,19 @@ func EncodePowerShellUTF16LE(script string) string {
 
 // AnalyzeLinuxFirewall inspects ufw / firewalld outputs for missing TCP inbound allow rules.
 func AnalyzeLinuxFirewall(ufwOut, firewalldState, firewalldPorts string, port int) FirewallReport {
+	return AnalyzeLinuxFirewallForLang(ufwOut, firewalldState, firewalldPorts, port, "")
+}
+
+// AnalyzeLinuxFirewallForLang inspects ufw / firewalld outputs and formats diagnostic reasons in lang.
+func AnalyzeLinuxFirewallForLang(ufwOut, firewalldState, firewalldPorts string, port int, lang string) FirewallReport {
+	resolvedLang := i18n.Resolve(lang)
 	ufwLower := strings.ToLower(ufwOut)
 	if strings.Contains(ufwLower, "status: active") {
 		if !ufwAllowsTCPPort(ufwOut, port) {
 			return FirewallReport{
 				Blocked: true,
 				Profile: "ufw",
-				Reason:  fmt.Sprintf("Linux 防火墙 (ufw) 已启用，但未检测到 TCP 端口 %d 的入站放行规则", port),
+				Reason:  i18n.T(resolvedLang, "firewall.reason.linux_ufw", port),
 				FixCommands: []string{
 					fmt.Sprintf("sudo ufw allow from 192.168.0.0/16 to any port %d proto tcp", port),
 					fmt.Sprintf("sudo ufw allow from 10.0.0.0/8 to any port %d proto tcp", port),
@@ -236,7 +217,7 @@ func AnalyzeLinuxFirewall(ufwOut, firewalldState, firewalldPorts string, port in
 			return FirewallReport{
 				Blocked: true,
 				Profile: "firewalld",
-				Reason:  fmt.Sprintf("Linux 防火墙 (firewalld) 正在运行，但未检测到 TCP 端口 %d 的放行规则", port),
+				Reason:  i18n.T(resolvedLang, "firewall.reason.linux_firewalld", port),
 				FixCommands: []string{
 					fmt.Sprintf("sudo firewall-cmd --add-port=%d/tcp", port),
 					fmt.Sprintf("sudo firewall-cmd --permanent --add-port=%d/tcp", port),
@@ -282,6 +263,24 @@ func firewalldAllowsTCPPort(portsOut string, port int) bool {
 	return false
 }
 
+func isBlockInboundPolicy(val string) bool {
+	vl := strings.ToLower(strings.TrimSpace(val))
+	if strings.Contains(vl, "blockinbound") ||
+		strings.Contains(val, "阻止入站") ||
+		strings.Contains(val, "受信をブロック") ||
+		strings.Contains(val, "ブロック(受信)") ||
+		strings.Contains(val, "ブロック（受信）") {
+		return true
+	}
+	// Japanese Windows netsh may emit "ブロック,許可" (inbound,outbound).
+	// Inspect only the inbound policy segment so "許可,ブロック" (allow inbound, block outbound) is not misread.
+	inboundSeg := strings.TrimSpace(val)
+	if idx := strings.IndexAny(inboundSeg, ",、"); idx >= 0 {
+		inboundSeg = strings.TrimSpace(inboundSeg[:idx])
+	}
+	return strings.Contains(inboundSeg, "ブロック") && !strings.Contains(inboundSeg, "許可")
+}
+
 func parseCurrentProfile(out string) (profile string, stateOn bool, blockInbound bool, silentDrop bool) {
 	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
 	for _, raw := range lines {
@@ -292,11 +291,20 @@ func parseCurrentProfile(out string) (profile string, stateOn bool, blockInbound
 		lower := strings.ToLower(line)
 		if profile == "" {
 			switch {
-			case strings.Contains(lower, "public profile") || strings.Contains(line, "公用配置文件"):
+			case strings.Contains(lower, "public profile") ||
+				strings.Contains(line, "公用配置文件") ||
+				strings.Contains(line, "パブリック プロファイル") ||
+				strings.Contains(line, "パブリックプロファイル"):
 				profile = "Public"
-			case strings.Contains(lower, "private profile") || strings.Contains(line, "专用配置文件"):
+			case strings.Contains(lower, "private profile") ||
+				strings.Contains(line, "专用配置文件") ||
+				strings.Contains(line, "プライベート プロファイル") ||
+				strings.Contains(line, "プライベートプロファイル"):
 				profile = "Private"
-			case strings.Contains(lower, "domain profile") || strings.Contains(line, "域配置文件"):
+			case strings.Contains(lower, "domain profile") ||
+				strings.Contains(line, "域配置文件") ||
+				strings.Contains(line, "ドメイン プロファイル") ||
+				strings.Contains(line, "ドメインプロファイル"):
 				profile = "Domain"
 			}
 		}
@@ -310,18 +318,61 @@ func parseCurrentProfile(out string) (profile string, stateOn bool, blockInbound
 		kl := strings.ToLower(key)
 		vl := strings.ToLower(val)
 		switch {
-		case kl == "state" || key == "状态":
-			stateOn = vl == "on" || val == "启用"
-		case kl == "firewall policy" || key == "防火墙策略":
-			blockInbound = strings.Contains(vl, "blockinbound") || strings.Contains(val, "阻止入站")
-		case kl == "inboundusernotification" || key == "入站用户通知":
-			silentDrop = vl == "disable" || val == "禁用"
+		case kl == "state" || key == "状态" || key == "状態":
+			stateOn = vl == "on" || val == "启用" || val == "有効"
+		case kl == "firewall policy" || key == "防火墙策略" || key == "ファイアウォール ポリシー" || key == "ファイアウォールポリシー":
+			blockInbound = isBlockInboundPolicy(val)
+		case kl == "inboundusernotification" || key == "入站用户通知" || key == "受信ユーザー通知" || key == "受信ユーザー 通知":
+			silentDrop = vl == "disable" || val == "禁用" || val == "無効"
 		}
 	}
 	if profile == "" {
 		profile = "Public"
 	}
 	return profile, stateOn, blockInbound, silentDrop
+}
+
+func applyNetshRuleLine(cur **netshRule, flush func(), rawLine string) {
+	line := strings.TrimSpace(rawLine)
+	if line == "" {
+		flush()
+		return
+	}
+	if strings.HasPrefix(line, "---") {
+		return
+	}
+	key, val, ok := splitNetshKV(line)
+	if !ok {
+		key, val, ok = splitProfileColumns(line)
+	}
+	if !ok {
+		return
+	}
+	kl := strings.ToLower(key)
+	if kl == "rule name" || key == "规则名称" || key == "規則名" {
+		flush()
+		*cur = &netshRule{name: val}
+		return
+	}
+	if *cur == nil {
+		return
+	}
+	switch {
+	case kl == "enabled" || key == "已启用" || key == "有効":
+		(*cur).enabled = val
+	case kl == "direction" || key == "方向":
+		(*cur).direction = val
+	case kl == "profiles" || key == "配置文件" || key == "プロファイル":
+		(*cur).profiles = val
+	case kl == "protocol" || key == "协议" || key == "プロトコル":
+		(*cur).protocol = val
+	case kl == "localport" || key == "本地端口" || key == "ローカル ポート" || key == "ローカルポート":
+		(*cur).localPort = val
+	case kl == "program" || key == "程序" || key == "プログラム":
+		(*cur).program = val
+	case kl == "action" || key == "操作":
+		(*cur).action = val
+	}
 }
 
 func parseNetshRules(out string) []netshRule {
@@ -336,46 +387,7 @@ func parseNetshRules(out string) []netshRule {
 
 	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
 	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			flush()
-			continue
-		}
-		if strings.HasPrefix(line, "---") {
-			continue
-		}
-		key, val, ok := splitNetshKV(line)
-		if !ok {
-			key, val, ok = splitProfileColumns(line)
-		}
-		if !ok {
-			continue
-		}
-		kl := strings.ToLower(key)
-		if kl == "rule name" || key == "规则名称" {
-			flush()
-			cur = &netshRule{name: val}
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		switch {
-		case kl == "enabled" || key == "已启用":
-			cur.enabled = val
-		case kl == "direction" || key == "方向":
-			cur.direction = val
-		case kl == "profiles" || key == "配置文件":
-			cur.profiles = val
-		case kl == "protocol" || key == "协议":
-			cur.protocol = val
-		case kl == "localport" || key == "本地端口":
-			cur.localPort = val
-		case kl == "program" || key == "程序":
-			cur.program = val
-		case kl == "action" || key == "操作":
-			cur.action = val
-		}
+		applyNetshRuleLine(&cur, flush, raw)
 	}
 	flush()
 	return rules
@@ -419,50 +431,58 @@ func normalizeWinPath(p string) string {
 }
 
 func isYes(s string) bool {
-	sl := strings.ToLower(strings.TrimSpace(s))
-	return sl == "yes" || s == "是"
+	trimmed := strings.TrimSpace(s)
+	sl := strings.ToLower(trimmed)
+	return sl == "yes" || trimmed == "是" || trimmed == "はい"
 }
 
 func isInbound(s string) bool {
-	sl := strings.ToLower(strings.TrimSpace(s))
-	return sl == "in" || sl == "inbound" || s == "入" || s == "入站"
+	trimmed := strings.TrimSpace(s)
+	sl := strings.ToLower(trimmed)
+	return sl == "in" || sl == "inbound" || trimmed == "入" || trimmed == "入站" || trimmed == "受信" || trimmed == "入力"
 }
 
 func isAllowAction(s string) bool {
-	sl := strings.ToLower(strings.TrimSpace(s))
-	return sl == "allow" || s == "允许"
+	trimmed := strings.TrimSpace(s)
+	sl := strings.ToLower(trimmed)
+	return sl == "allow" || trimmed == "允许" || trimmed == "許可"
 }
 
 func isBlockAction(s string) bool {
-	sl := strings.ToLower(strings.TrimSpace(s))
-	return sl == "block" || s == "阻止"
+	trimmed := strings.TrimSpace(s)
+	sl := strings.ToLower(trimmed)
+	return sl == "block" || trimmed == "阻止" || trimmed == "ブロック"
 }
 
 func isAnyValue(s string) bool {
-	sl := strings.ToLower(strings.TrimSpace(s))
-	return sl == "" || sl == "any" || s == "任何"
+	trimmed := strings.TrimSpace(s)
+	sl := strings.ToLower(trimmed)
+	return sl == "" || sl == "any" || trimmed == "任何" || trimmed == "任意" || trimmed == "すべて"
 }
 
 func profileMatches(ruleProfiles, activeProfile string) bool {
-	pl := strings.ToLower(strings.TrimSpace(ruleProfiles))
-	if pl == "" || pl == "any" || ruleProfiles == "任何" {
+	if isAnyValue(ruleProfiles) {
 		return true
 	}
+	pl := strings.ToLower(strings.TrimSpace(ruleProfiles))
 	switch activeProfile {
 	case "Public":
-		return strings.Contains(pl, "public") || strings.Contains(ruleProfiles, "公用")
+		return strings.Contains(pl, "public") || strings.Contains(ruleProfiles, "公用") || strings.Contains(ruleProfiles, "パブリック")
 	case "Private":
-		return strings.Contains(pl, "private") || strings.Contains(ruleProfiles, "专用")
+		return strings.Contains(pl, "private") || strings.Contains(ruleProfiles, "专用") || strings.Contains(ruleProfiles, "プライベート")
 	case "Domain":
-		return strings.Contains(pl, "domain") || strings.Contains(ruleProfiles, "域")
+		return strings.Contains(pl, "domain") || strings.Contains(ruleProfiles, "域") || strings.Contains(ruleProfiles, "ドメイン")
 	default:
 		return true
 	}
 }
 
 func protocolMatchesTCP(proto string) bool {
+	if isAnyValue(proto) {
+		return true
+	}
 	pl := strings.ToLower(strings.TrimSpace(proto))
-	return pl == "" || pl == "any" || proto == "任何" || pl == "tcp" || pl == "6"
+	return pl == "tcp" || pl == "6"
 }
 
 func portMatches(spec string, port int) bool {
@@ -490,14 +510,14 @@ func portMatches(spec string, port int) bool {
 	return false
 }
 
-func displayProfile(p string) string {
+func displayProfile(p, lang string) string {
 	switch p {
 	case "Public":
-		return "公用网络 / Public"
+		return i18n.T(lang, "firewall.profile.public")
 	case "Private":
-		return "专用网络 / Private"
+		return i18n.T(lang, "firewall.profile.private")
 	case "Domain":
-		return "域网络 / Domain"
+		return i18n.T(lang, "firewall.profile.domain")
 	default:
 		return p
 	}

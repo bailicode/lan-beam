@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/bailicode/lan-beam/internal/desktop"
+	"github.com/bailicode/lan-beam/internal/i18n"
 	"github.com/bailicode/lan-beam/internal/share"
 )
 
@@ -226,5 +229,237 @@ func TestParseCLIArgsNoDeelevateFlag(t *testing.T) {
 	}
 	if !cfg.hasRootArg || cfg.opts.RootDir != "./share" {
 		t.Fatalf("expected --no-deelevate not to consume positional dir, got %+v", cfg)
+	}
+}
+
+func TestParseCLIArgsLangFlagAndLocalizedHelp(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		wantLang string
+		wantExp  bool
+	}{
+		{"zh-CN", []string{"--lang", "zh-CN"}, i18n.LangZH, true},
+		{"ja", []string{"--lang", "ja"}, i18n.LangJA, true},
+		{"en", []string{"--lang", "en"}, i18n.LangEN, true},
+		{"equals ja", []string{"--lang=ja"}, i18n.LangJA, true},
+		{"single dash alias", []string{"-lang=zh_CN"}, i18n.LangZH, true},
+		{"auto resets to empty", []string{"--lang", "auto"}, "", true},
+		{"omitted defaults empty", nil, "", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			cfg, err := parseCLIArgs(tc.args, &buf)
+			if err != nil {
+				t.Fatalf("parseCLIArgs(%v) error: %v", tc.args, err)
+			}
+			if cfg.opts.Language != tc.wantLang {
+				t.Fatalf("Language = %q, want %q", cfg.opts.Language, tc.wantLang)
+			}
+			if cfg.explicit["lang"] != tc.wantExp {
+				t.Fatalf("explicit[lang] = %v, want %v", cfg.explicit["lang"], tc.wantExp)
+			}
+		})
+	}
+
+	helpCases := []struct {
+		name         string
+		args         []string
+		osLang       string
+		wantTokens   []string
+		forbidTokens []string
+	}{
+		{
+			name:         "zh-CN --help",
+			args:         []string{"--lang", "zh-CN", "--help"},
+			osLang:       "en",
+			wantTokens:   []string{"用法:", "示例:", "选项:", "界面与 CLI 显示语言"},
+			forbidTokens: []string{"Usage:", "使い方:"},
+		},
+		{
+			name:         "ja -h",
+			args:         []string{"--lang", "ja", "-h"},
+			osLang:       "en",
+			wantTokens:   []string{"使い方:", "使用例:", "オプション:", "UI・CLI の表示言語"},
+			forbidTokens: []string{"Usage:", "用法:"},
+		},
+		{
+			name:         "en --lang=en --help",
+			args:         []string{"--lang=en", "--help"},
+			osLang:       "zh-CN",
+			wantTokens:   []string{"Usage:", "Examples:", "Options:", "UI and CLI display language"},
+			forbidTokens: []string{"用法:", "使い方:"},
+		},
+		{
+			name:         "auto follows OS lang",
+			args:         []string{"--lang", "auto", "--help"},
+			osLang:       "ja",
+			wantTokens:   []string{"使い方:", "オプション:"},
+			forbidTokens: []string{"Usage:", "用法:"},
+		},
+	}
+
+	for _, tc := range helpCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LANBEAM_LANG", tc.osLang)
+			var buf bytes.Buffer
+			cfg, err := parseCLIArgs(tc.args, &buf)
+			if err != nil {
+				t.Fatalf("parseCLIArgs(%v) error: %v", tc.args, err)
+			}
+			if !cfg.showHelp {
+				t.Fatalf("expected showHelp=true for %v", tc.args)
+			}
+			out := buf.String()
+			for _, tok := range tc.wantTokens {
+				if !strings.Contains(out, tok) {
+					t.Errorf("help output for %v missing %q:\n%s", tc.args, tok, out)
+				}
+			}
+			for _, tok := range tc.forbidTokens {
+				if strings.Contains(out, tok) {
+					t.Errorf("help output for %v unexpectedly contained %q:\n%s", tc.args, tok, out)
+				}
+			}
+		})
+	}
+}
+
+func TestReorderAndParseLangWithPositional(t *testing.T) {
+	gotBefore := reorderFlagsAndPositional([]string{"--lang", "ja", "./dir"})
+	wantBefore := []string{"--lang", "ja", "./dir"}
+	if !reflect.DeepEqual(gotBefore, wantBefore) {
+		t.Fatalf("reorderFlagsAndPositional(before) = %v, want %v", gotBefore, wantBefore)
+	}
+
+	gotAfter := reorderFlagsAndPositional([]string{"./dir", "--lang", "en"})
+	wantAfter := []string{"--lang", "en", "./dir"}
+	if !reflect.DeepEqual(gotAfter, wantAfter) {
+		t.Fatalf("reorderFlagsAndPositional(after) = %v, want %v", gotAfter, wantAfter)
+	}
+
+	var buf bytes.Buffer
+	cfg1, err := parseCLIArgs([]string{"--lang", "ja", "./dir"}, &buf)
+	if err != nil {
+		t.Fatalf("parseCLIArgs(--lang ja ./dir) error: %v", err)
+	}
+	if cfg1.opts.Language != i18n.LangJA || cfg1.opts.RootDir != "./dir" || !cfg1.hasRootArg {
+		t.Fatalf("unexpected cfg1: %+v", cfg1)
+	}
+
+	cfg2, err := parseCLIArgs([]string{"./dir", "--lang", "en"}, &buf)
+	if err != nil {
+		t.Fatalf("parseCLIArgs(./dir --lang en) error: %v", err)
+	}
+	if cfg2.opts.Language != i18n.LangEN || cfg2.opts.RootDir != "./dir" || !cfg2.hasRootArg {
+		t.Fatalf("unexpected cfg2: %+v", cfg2)
+	}
+
+	// Pre-scan stops at "--" so "--lang" after "--" is treated as a positional path.
+	cfgStop, err := parseCLIArgs([]string{"--", "--lang"}, &buf)
+	if err != nil {
+		t.Fatalf("parseCLIArgs(-- --lang) error: %v", err)
+	}
+	if cfgStop.opts.RootDir != "--lang" || cfgStop.opts.Language != "" {
+		t.Fatalf("expected -- to stop flag/prescan parsing, got %+v", cfgStop)
+	}
+}
+
+func TestParseCLIArgsInvalidLang(t *testing.T) {
+	t.Setenv("LANBEAM_LANG", "en")
+
+	badCases := [][]string{
+		{"--lang", "xx"},
+		{"--lang=xx"},
+		{"-lang", "fr-FR"},
+		{"--lang", "xx", "--help"},
+		{"--lang"},
+	}
+	for _, args := range badCases {
+		var buf bytes.Buffer
+		if _, err := parseCLIArgs(args, &buf); err == nil {
+			t.Errorf("parseCLIArgs(%v) expected error, got nil", args)
+		}
+	}
+}
+
+func TestMergeDesktopPrefsLanguagePriority(t *testing.T) {
+	t.Setenv("LANBEAM_LANG", "ja")
+
+	// 1. Neither CLI nor prefs sets language -> OS auto-detect ("ja").
+	var buf bytes.Buffer
+	cfgNone, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsOS := mergeDesktopPrefs(cfgNone, desktop.Preferences{})
+	if optsOS.Language != i18n.LangJA {
+		t.Fatalf("OS fallback Language = %q, want %q", optsOS.Language, i18n.LangJA)
+	}
+
+	// 2. prefs.Language overrides OS auto-detect when CLI --lang is absent.
+	optsPrefs := mergeDesktopPrefs(cfgNone, desktop.Preferences{Language: "en-US"})
+	if optsPrefs.Language != i18n.LangEN {
+		t.Fatalf("prefs Language = %q, want %q", optsPrefs.Language, i18n.LangEN)
+	}
+
+	// 3. Explicit CLI --lang overrides both prefs.Language and OS auto-detect.
+	cfgCLI, err := parseCLIArgs([]string{"--lang", "zh-CN"}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsCLI := mergeDesktopPrefs(cfgCLI, desktop.Preferences{Language: "en"})
+	if optsCLI.Language != i18n.LangZH {
+		t.Fatalf("CLI Language = %q, want %q", optsCLI.Language, i18n.LangZH)
+	}
+
+	// 4. Explicit CLI --lang auto overrides prefs.Language and resolves via OS auto-detect.
+	cfgAuto, err := parseCLIArgs([]string{"--lang", "auto"}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsAuto := mergeDesktopPrefs(cfgAuto, desktop.Preferences{Language: "zh-CN"})
+	if optsAuto.Language != i18n.LangJA {
+		t.Fatalf("CLI --lang auto Language = %q, want OS %q", optsAuto.Language, i18n.LangJA)
+	}
+}
+
+func TestPrintBannerLocalizationAndTitleResolution(t *testing.T) {
+	urls := []share.AddressInfo{
+		{URL: "http://192.168.1.10:7010", IP: "192.168.1.10", Interface: "Wi-Fi", Primary: true},
+	}
+
+	var bufJA bytes.Buffer
+	printBanner(&bufJA, share.Options{
+		RootDir:  "/tmp/share",
+		InboxDir: "received",
+		Language: i18n.LangJA,
+		Title:    i18n.DefaultTitleZH, // built-in default should localize to ja
+		Version:  "1.2.0",
+	}, 7010, urls, []string{"192.168.1.10:7010"}, true)
+	outJA := bufJA.String()
+	for _, want := range []string{i18n.DefaultTitleJA, "共有フォルダ", "推奨", "ローカル", "curl 使用例:"} {
+		if !strings.Contains(outJA, want) {
+			t.Errorf("ja banner missing %q:\n%s", want, outJA)
+		}
+	}
+
+	var bufEN bytes.Buffer
+	printBanner(&bufEN, share.Options{
+		RootDir:  "/tmp/share",
+		InboxDir: "",
+		Language: i18n.LangEN,
+		Title:    "Studio Drop", // custom title stays verbatim
+		Version:  "1.2.0",
+		ReadOnly: true,
+		PIN:      "1234",
+	}, 7010, urls, []string{"192.168.1.10:7010"}, true)
+	outEN := bufEN.String()
+	for _, want := range []string{"Studio Drop", "Shared Dir", "Read-only", "PIN protected", "Recommended", "Localhost", "curl examples:"} {
+		if !strings.Contains(outEN, want) {
+			t.Errorf("en banner missing %q:\n%s", want, outEN)
+		}
 	}
 }
