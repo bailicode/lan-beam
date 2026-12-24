@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const (
@@ -23,6 +25,9 @@ const (
 // Server serves the LANBeam web UI, REST APIs, and SSE event stream.
 type Server struct {
 	opts            Options
+	langMu          sync.RWMutex
+	lang            string
+	title           string
 	auth            *Authenticator
 	hub             *Hub
 	store           *MessageStore
@@ -56,6 +61,8 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	return &Server{
 		opts:          opts,
+		lang:          opts.EffectiveLanguage(),
+		title:         opts.Title,
 		auth:          auth,
 		hub:           NewHub(),
 		store:         store,
@@ -68,6 +75,42 @@ func NewServer(opts Options) (*Server, error) {
 // Options returns the normalized server options.
 func (s *Server) Options() Options {
 	return s.opts
+}
+
+// GetLanguage returns the server's current effective canonical language ("zh-CN", "ja", or "en").
+func (s *Server) GetLanguage() string {
+	s.langMu.RLock()
+	lang := s.lang
+	s.langMu.RUnlock()
+	if lang == "" {
+		return s.opts.EffectiveLanguage()
+	}
+	return lang
+}
+
+// GetTitle returns the server's current display title.
+func (s *Server) GetTitle() string {
+	s.langMu.RLock()
+	title := s.title
+	s.langMu.RUnlock()
+	if title == "" {
+		return s.opts.Title
+	}
+	return title
+}
+
+// SetLanguage updates the server's live language and display title in place without disconnecting SSE clients.
+func (s *Server) SetLanguage(lang, title string) {
+	resolved := i18n.Resolve(lang)
+	trimmedTitle := strings.TrimSpace(title)
+	s.langMu.Lock()
+	s.lang = resolved
+	if trimmedTitle != "" {
+		s.title = trimmedTitle
+	} else if i18n.IsDefaultTitle(s.title) {
+		s.title = i18n.DefaultTitle(resolved)
+	}
+	s.langMu.Unlock()
 }
 
 // SetURLs updates the advertised LAN addresses displayed in /api/info.
@@ -407,8 +450,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, urls []AddressInfo)
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	hostMode := s.isHostRequest(r)
 	authenticated := hostMode || s.auth.IsAuthenticated(r)
+	title := s.GetTitle()
 	info := map[string]any{
-		"title":         s.opts.Title,
+		"title":         title,
+		"customTitle":   !i18n.IsDefaultTitle(title),
+		"language":      s.GetLanguage(),
 		"version":       s.opts.Version,
 		"readOnly":      s.opts.ReadOnly,
 		"paused":        s.isPaused(),
@@ -449,7 +495,7 @@ func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
 		req.PIN = strings.TrimSpace(string(body))
 	}
 	if !s.auth.VerifyPIN(req.PIN) {
-		writeJSONError(w, http.StatusUnauthorized, "invalid PIN")
+		writeJSONErrorCode(w, http.StatusUnauthorized, "INVALID_PIN", "invalid PIN")
 		return
 	}
 	s.auth.SetCookie(w)
@@ -605,7 +651,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	var text, sender string
@@ -661,7 +707,7 @@ func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	id := r.PathValue("id")
@@ -675,7 +721,7 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClearMessages(w http.ResponseWriter, _ *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	if err := s.store.Clear(); err != nil {
@@ -702,4 +748,11 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeJSONError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]any{"error": message})
+}
+
+func writeJSONErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"error": msg,
+		"code":  code,
+	})
 }

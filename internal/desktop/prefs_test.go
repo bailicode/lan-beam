@@ -293,3 +293,56 @@ func TestPreferencesTrayIdleDefaultsLegacyAndRoundTrip(t *testing.T) {
 		t.Fatalf("ApplyWindowState erased tray idle settings: %+v", afterWin)
 	}
 }
+
+func TestPreferencesLanguageRoundTripAndSafeMerge(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	shareDir := filepath.Join(tmp, "shared")
+
+	want := PreferencesFromOptions(share.Options{
+		RootDir:  shareDir,
+		Port:     7010,
+		Title:    "LanBeam · LAN 高速共有",
+		Language: "ja",
+	})
+	if want.Language != "ja" {
+		t.Fatalf("PreferencesFromOptions Language = %q, want %q", want.Language, "ja")
+	}
+	if err := SavePreferences(cfgPath, want); err != nil {
+		t.Fatalf("SavePreferences: %v", err)
+	}
+
+	got := LoadPreferences(cfgPath)
+	if got.Language != "ja" {
+		t.Fatalf("LoadPreferences Language = %q, want %q", got.Language, "ja")
+	}
+
+	// ApplyWindowState must preserve Language.
+	if err := UpdatePreferences(cfgPath, func(p *Preferences) {
+		p.ApplyWindowState(WindowState{Width: 1440, Height: 900, Maximized: true})
+	}); err != nil {
+		t.Fatalf("UpdatePreferences ApplyWindowState: %v", err)
+	}
+	afterWin := LoadPreferences(cfgPath)
+	if afterWin.Language != "ja" {
+		t.Fatalf("ApplyWindowState erased Language: %+v", afterWin)
+	}
+
+	// ApplyOptions updates Language while preserving WindowState.
+	if err := UpdatePreferences(cfgPath, func(p *Preferences) {
+		p.ApplyOptions(share.Options{
+			RootDir:  shareDir,
+			Port:     7010,
+			Language: "en",
+		})
+	}); err != nil {
+		t.Fatalf("UpdatePreferences ApplyOptions: %v", err)
+	}
+	afterOpts := LoadPreferences(cfgPath)
+	if afterOpts.Language != "en" {
+		t.Fatalf("ApplyOptions Language = %q, want %q", afterOpts.Language, "en")
+	}
+	if afterOpts.WindowWidth != 1440 || afterOpts.WindowHeight != 900 || !afterOpts.WindowMaximized {
+		t.Fatalf("ApplyOptions erased window state: %+v", afterOpts)
+	}
+}

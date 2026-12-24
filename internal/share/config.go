@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 // DefaultPort is the default listening port for LANBeam.
@@ -39,6 +41,7 @@ type Options struct {
 	TrayIdleAutoPauseDisabled bool   // Disable auto-pausing all sharing after idling in tray (false = enabled by default)
 	TrayIdleMinutes           int    // Idle timeout in minutes while in tray (0 normalizes to 10; valid 1..1440)
 	Title                     string // Optional custom page title
+	Language                  string // UI/CLI language ("" or "auto" = auto-detect OS language; "zh-CN", "ja", "en")
 	OpenBrowser               bool   // Auto-open browser on start
 	NoQR                      bool   // Suppress terminal QR output
 	Debug                     bool   // Enable HTTP access logging
@@ -93,8 +96,19 @@ func (o *Options) Normalize() error {
 		o.InboxDir = cleanInbox
 	}
 
+	lang := strings.TrimSpace(o.Language)
+	if lang == "" || strings.EqualFold(lang, "auto") {
+		o.Language = ""
+	} else {
+		normLang, ok := i18n.Normalize(lang)
+		if !ok {
+			return fmt.Errorf("invalid language %q (supported: auto, zh-CN, ja, en)", o.Language)
+		}
+		o.Language = normLang
+	}
+
 	if strings.TrimSpace(o.Title) == "" {
-		o.Title = "LanBeam · 局域网快传"
+		o.Title = i18n.DefaultTitle(o.Language)
 	}
 
 	if o.ReadOnly {
@@ -104,4 +118,9 @@ func (o *Options) Normalize() error {
 		o.Version = "1.0.0"
 	}
 	return nil
+}
+
+// EffectiveLanguage returns the resolved canonical language code ("zh-CN", "ja", or "en").
+func (o Options) EffectiveLanguage() string {
+	return i18n.Resolve(o.Language)
 }

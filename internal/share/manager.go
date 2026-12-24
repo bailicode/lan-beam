@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const hostCookieName = "lanbeam_host"
@@ -48,6 +50,23 @@ type HostConfigPatch struct {
 	TrayIdleAutoPause *bool   `json:"trayIdleAutoPause,omitempty"`
 	TrayIdleMinutes   *int    `json:"trayIdleMinutes,omitempty"`
 	Title             *string `json:"title,omitempty"`
+	Language          *string `json:"language,omitempty"`
+}
+
+func (p HostConfigPatch) isLanguageOnly() bool {
+	return p.Language != nil &&
+		p.RootDir == nil &&
+		p.Host == nil &&
+		p.Port == nil &&
+		p.InboxDir == nil &&
+		p.PIN == nil &&
+		p.ReadOnly == nil &&
+		p.DirPaused == nil &&
+		p.AllowDelete == nil &&
+		p.Persist == nil &&
+		p.TrayIdleAutoPause == nil &&
+		p.TrayIdleMinutes == nil &&
+		p.Title == nil
 }
 
 // HostStatus summarizes the live server state exposed only to the authorized local host UI.
@@ -63,6 +82,7 @@ type HostStatus struct {
 	TrayIdleAutoPause bool           `json:"trayIdleAutoPause"`
 	TrayIdleMinutes   int            `json:"trayIdleMinutes"`
 	Title             string         `json:"title"`
+	Language          string         `json:"language"`
 	Version           string         `json:"version"`
 	Paused            bool           `json:"paused"`
 	DirPaused         bool           `json:"dirPaused"`
@@ -383,6 +403,7 @@ func (m *Manager) statusLocked() HostStatus {
 		TrayIdleAutoPause: !m.opts.TrayIdleAutoPauseDisabled,
 		TrayIdleMinutes:   m.opts.TrayIdleMinutes,
 		Title:             m.opts.Title,
+		Language:          m.opts.EffectiveLanguage(),
 		Version:           m.opts.Version,
 		Paused:            m.paused,
 		DirPaused:         m.dirPaused,
@@ -398,6 +419,11 @@ func (m *Manager) statusLocked() HostStatus {
 
 // UpdateConfig validates and applies partial configuration updates without dropping connections when port is unchanged.
 func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) {
+	if patch.isLanguageOnly() {
+		status, err := m.SetLanguage(*patch.Language)
+		return status, false, err
+	}
+
 	m.mu.RLock()
 	if m.closed {
 		m.mu.RUnlock()
@@ -448,6 +474,24 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 			return HostStatus{}, false, fmt.Errorf("空闲暂停时间须为 %d~%d 分钟", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes)
 		}
 		next.TrayIdleMinutes = *patch.TrayIdleMinutes
+	}
+	if patch.Language != nil {
+		rawLang := strings.TrimSpace(*patch.Language)
+		if rawLang == "" || strings.EqualFold(rawLang, "auto") {
+			next.Language = ""
+			if patch.Title == nil && i18n.IsDefaultTitle(next.Title) {
+				next.Title = i18n.DefaultTitle(i18n.Resolve(""))
+			}
+		} else {
+			norm, ok := i18n.Normalize(rawLang)
+			if !ok {
+				return HostStatus{}, false, fmt.Errorf("invalid language %q (supported: zh-CN, ja, en)", *patch.Language)
+			}
+			next.Language = norm
+			if patch.Title == nil && i18n.IsDefaultTitle(next.Title) {
+				next.Title = i18n.DefaultTitle(norm)
+			}
+		}
 	}
 	if patch.Title != nil {
 		next.Title = *patch.Title
@@ -561,6 +605,53 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		m.actions.OnStatusChanged(status)
 	}
 	return status, true, nil
+}
+
+// SetLanguage updates the host language in-place without recreating the Server or dropping SSE clients.
+func (m *Manager) SetLanguage(lang string) (HostStatus, error) {
+	norm, ok := i18n.Normalize(lang)
+	if !ok {
+		return HostStatus{}, fmt.Errorf("invalid language %q (supported: zh-CN, ja, en)", lang)
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return HostStatus{}, errors.New("manager is closed")
+	}
+	m.opts.Language = norm
+	if i18n.IsDefaultTitle(m.opts.Title) {
+		m.opts.Title = i18n.DefaultTitle(norm)
+	}
+	srv := m.server
+	title := m.opts.Title
+	if srv != nil {
+		srv.SetLanguage(norm, title)
+	}
+	status := m.statusLocked()
+	savedOpts := m.opts
+	onConfigChanged := m.actions.OnConfigChanged
+	onStatusChanged := m.actions.OnStatusChanged
+	m.mu.Unlock()
+
+	if srv != nil {
+		srv.Broadcast("host.status", map[string]any{
+			"paused":            status.Paused,
+			"dirPaused":         status.DirPaused,
+			"trayIdleAutoPause": status.TrayIdleAutoPause,
+			"trayIdleMinutes":   status.TrayIdleMinutes,
+			"language":          status.Language,
+			"title":             status.Title,
+			"customTitle":       !i18n.IsDefaultTitle(status.Title),
+		})
+	}
+	if onConfigChanged != nil {
+		onConfigChanged(savedOpts)
+	}
+	if onStatusChanged != nil {
+		onStatusChanged(status)
+	}
+	return status, nil
 }
 
 // SetPaused pauses or resumes non-loopback LAN traffic while keeping host controls online.
@@ -1089,6 +1180,7 @@ func (m *Manager) Handler() http.Handler {
 		paused := m.paused
 		title := m.opts.Title
 		version := m.opts.Version
+		lang := m.opts.EffectiveLanguage()
 		h := m.serverHandler
 		m.mu.RUnlock()
 
@@ -1096,10 +1188,11 @@ func (m *Manager) Handler() http.Handler {
 			if r.Method == http.MethodGet && r.URL.Path == "/api/info" {
 				w.Header().Set("Cache-Control", "no-store")
 				writeJSON(w, http.StatusOK, map[string]any{
-					"title":   title,
-					"version": version,
-					"paused":  true,
-					"message": hostPausedMessage,
+					"title":    title,
+					"language": lang,
+					"version":  version,
+					"paused":   true,
+					"message":  hostPausedMessage,
 				})
 				return
 			}
@@ -1142,6 +1235,23 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 			"status":       status,
 			"portChanged":  portChanged,
 			"bootstrapUrl": m.HostLocalURL(),
+		})
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/language":
+		var req struct {
+			Language string `json:"language"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid json body")
+			return
+		}
+		status, err := m.SetLanguage(req.Language)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": status,
 		})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/pause":

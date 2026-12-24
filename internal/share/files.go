@@ -89,7 +89,7 @@ func buildBreadcrumbs(cleanRel string) []breadcrumb {
 
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	if s.isDirBlockedForRequest(r) {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	reqPath := r.URL.Query().Get("path")
@@ -256,7 +256,7 @@ func (s *Server) resolveUploadBase(target, dir string) (string, string, error) {
 
 func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	mr, err := r.MultipartReader()
@@ -271,7 +271,7 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 	}
 	dirBlocked := s.isDirBlockedForRequest(r)
 	if dirBlocked && target != "stream" {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	dir := r.URL.Query().Get("dir")
@@ -315,7 +315,7 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 								_ = os.Remove(abs)
 							}
 						}
-						writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+						writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 						return
 					}
 					target = sVal
@@ -437,7 +437,7 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	q := r.URL.Query()
@@ -457,7 +457,7 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	dirBlocked := s.isDirBlockedForRequest(r)
 	if dirBlocked && !exact && (target != "stream" || announce != "1") {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	sender := strings.TrimSpace(q.Get("sender"))
@@ -491,7 +491,7 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if dirBlocked && !s.isActiveStreamFolderChild(cleanRel) {
-			writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+			writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 			return
 		}
 		if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
@@ -587,7 +587,7 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFolderInit(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	var req struct {
@@ -603,7 +603,7 @@ func (s *Server) handleFolderInit(w http.ResponseWriter, r *http.Request) {
 		req.Target = "stream"
 	}
 	if s.isDirBlockedForRequest(r) && req.Target != "stream" {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	parentAbs, _, err := s.resolveUploadBase(req.Target, req.Dir)
@@ -628,7 +628,7 @@ func (s *Server) handleFolderInit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	var req struct {
@@ -650,7 +650,7 @@ func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.isDirBlockedForRequest(r) && (req.Target != "stream" || !s.isActiveStreamFolder(cleanRel)) {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	info, err := os.Stat(absDir)
@@ -719,7 +719,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.isDirBlockedForRequest(r) && !s.isStreamAccessiblePath(cleanRel) {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	f, err := os.Open(absPath)
@@ -780,7 +780,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.isDirBlockedForRequest(r) && !s.isStreamAccessiblePath(cleanRel) {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	f, err := os.Open(absPath)
@@ -866,7 +866,7 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 			return
 		}
 		if dirBlocked && !s.isStreamAccessiblePath(cleanRel) {
-			writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+			writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 			return
 		}
 		info, err := os.Stat(abs)
@@ -1046,11 +1046,11 @@ func (s *Server) handleZipPost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 	if s.isDirBlockedForRequest(r) {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	var req struct {
@@ -1101,15 +1101,15 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	if s.isDirBlockedForRequest(r) {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
 	if !s.opts.AllowDelete {
-		writeJSONError(w, http.StatusForbidden, "physical file deletion is disabled (restart with --allow-delete to enable)")
+		writeJSONErrorCode(w, http.StatusForbidden, "DELETE_DISABLED", "physical file deletion is disabled (restart with --allow-delete to enable)")
 		return
 	}
 	absPath, cleanRel, err := SafeResolve(s.opts.RootDir, r.URL.Query().Get("path"))

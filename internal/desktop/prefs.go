@@ -69,6 +69,7 @@ type Preferences struct {
 	TrayIdleAutoPauseDisabled bool   `json:"trayIdleAutoPauseDisabled,omitempty"`
 	TrayIdleMinutes           int    `json:"trayIdleMinutes,omitempty"`
 	Title                     string `json:"title,omitempty"`
+	Language                  string `json:"language,omitempty"`
 	WindowWidth               int    `json:"windowWidth,omitempty"`
 	WindowHeight              int    `json:"windowHeight,omitempty"`
 	WindowMaximized           bool   `json:"windowMaximized,omitempty"`
@@ -178,6 +179,7 @@ func (p *Preferences) ApplyOptions(opts share.Options) {
 	p.TrayIdleAutoPauseDisabled = opts.TrayIdleAutoPauseDisabled
 	p.TrayIdleMinutes = opts.TrayIdleMinutes
 	p.Title = opts.Title
+	p.Language = opts.Language
 }
 
 // UpdatePreferences atomically loads, mutates, and persists preferences under a mutex.
@@ -370,6 +372,7 @@ func PreferencesFromOptions(opts share.Options) Preferences {
 		TrayIdleAutoPauseDisabled: opts.TrayIdleAutoPauseDisabled,
 		TrayIdleMinutes:           opts.TrayIdleMinutes,
 		Title:                     opts.Title,
+		Language:                  opts.Language,
 	}
 }
 
