@@ -1,0 +1,324 @@
+package share
+
+import (
+	"os/exec"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+)
+
+func extractHTMLI18nKeys(html string) []string {
+	re := regexp.MustCompile(`data-i18n(?:-(?:title|placeholder|aria-label|alt))?="([^"]+)"`)
+	matches := re.FindAllStringSubmatch(html, -1)
+	seen := make(map[string]struct{}, len(matches))
+	keys := make([]string, 0, len(matches))
+	for _, m := range matches {
+		k := strings.TrimSpace(m[1])
+		if k == "" {
+			continue
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func sliceDictBlocks(js string) (zhBlock, jaBlock, enBlock string, ok bool) {
+	dictsIdx := strings.Index(js, "const DICTS = {")
+	if dictsIdx < 0 {
+		return "", "", "", false
+	}
+	sub := js[dictsIdx:]
+	zhIdx := strings.Index(sub, "'zh-CN': {")
+	jaIdx := strings.Index(sub, "\n    ja: {")
+	enIdx := strings.Index(sub, "\n    en: {")
+	if zhIdx < 0 || jaIdx < 0 || enIdx < 0 || !(zhIdx < jaIdx && jaIdx < enIdx) {
+		return "", "", "", false
+	}
+	endIdx := strings.Index(sub[enIdx:], "\n  };")
+	if endIdx < 0 {
+		return "", "", "", false
+	}
+	return sub[zhIdx:jaIdx], sub[jaIdx:enIdx], sub[enIdx : enIdx+endIdx], true
+}
+
+func TestEmbeddedWebI18nGuardrails(t *testing.T) {
+	indexBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	indexHTML := string(indexBytes)
+
+	i18nIdx := strings.Index(indexHTML, `<script src="i18n.js"></script>`)
+	sensIdx := strings.Index(indexHTML, `<script src="sensitive.js"></script>`)
+	appIdx := strings.Index(indexHTML, `<script src="app.js"></script>`)
+	if i18nIdx < 0 || sensIdx < 0 || appIdx < 0 {
+		t.Fatalf("missing script tags in index.html (i18n=%d sensitive=%d app=%d)", i18nIdx, sensIdx, appIdx)
+	}
+	if !(i18nIdx < sensIdx && sensIdx < appIdx) {
+		t.Fatalf("script load order must be i18n.js -> sensitive.js -> app.js (got %d, %d, %d)", i18nIdx, sensIdx, appIdx)
+	}
+
+	for _, needle := range []string{
+		`id="lang-btn"`,
+		`id="lang-popover"`,
+		`id="auth-lang-btn"`,
+		`id="paused-lang-btn"`,
+		`id="cfg-language"`,
+		`value="zh-CN"`,
+		`value="ja"`,
+		`value="en"`,
+		`Enter 发送`,
+		`Shift+Enter 换行`,
+		`LanBeam · 局域网快传`,
+	} {
+		if !strings.Contains(indexHTML, needle) {
+			t.Errorf("embedded index.html missing %q", needle)
+		}
+	}
+
+	i18nBytes, err := webFS.ReadFile("web/i18n.js")
+	if err != nil {
+		t.Fatalf("read embedded i18n.js: %v", err)
+	}
+	i18nJS := string(i18nBytes)
+	zhBlock, jaBlock, enBlock, ok := sliceDictBlocks(i18nJS)
+	if !ok {
+		t.Fatalf("failed to locate zh-CN/ja/en dictionary blocks in web/i18n.js")
+	}
+
+	htmlKeys := extractHTMLI18nKeys(indexHTML)
+	if len(htmlKeys) < 80 {
+		t.Fatalf("expected at least 80 data-i18n* keys in index.html, got %d", len(htmlKeys))
+	}
+	for _, key := range htmlKeys {
+		needle := "'" + key + "':"
+		if !strings.Contains(zhBlock, needle) {
+			t.Errorf("web/i18n.js zh-CN dict missing HTML key %q", key)
+		}
+		if !strings.Contains(jaBlock, needle) {
+			t.Errorf("web/i18n.js ja dict missing HTML key %q", key)
+		}
+		if !strings.Contains(enBlock, needle) {
+			t.Errorf("web/i18n.js en dict missing HTML key %q", key)
+		}
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	appJS := string(appBytes)
+	for _, needle := range []string{
+		`LanBeamI18n`,
+		`err.code === 'DIR_PAUSED'`,
+		`HOST_PAUSED`,
+		`INVALID_PIN`,
+		`READ_ONLY`,
+		`DELETE_DISABLED`,
+		`/api/host/language`,
+		`setLanguage`,
+		`formatFirewallReason`,
+		`t('files.root')`,
+	} {
+		if !strings.Contains(appJS, needle) {
+			t.Errorf("embedded app.js missing %q", needle)
+		}
+	}
+
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, needle := range []string{
+		`Hiragino Kaku Gothic ProN`,
+		`Yu Gothic UI`,
+		`Meiryo`,
+		`:lang(ja)`,
+		`#peers-btn, #qr-btn, #theme-btn, #about-btn, #logout-btn { flex-shrink: 0; }`,
+		`#lang-btn { flex-shrink: 0; }`,
+		`.lang-popover`,
+		`.overlay-lang-btn`,
+	} {
+		if !strings.Contains(css, needle) {
+			t.Errorf("embedded style.css missing %q", needle)
+		}
+	}
+}
+
+func TestWebI18nDictionariesAndHelpersWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping Node-backed web i18n checks")
+	}
+
+	script := `
+const assert = require('assert');
+const fs = require('fs');
+const i18n = require('./web/i18n.js');
+
+assert.deepStrictEqual(i18n.SUPPORTED, ['zh-CN', 'ja', 'en']);
+assert.strictEqual(i18n.STORAGE_KEY, 'lanbeam_lang');
+
+const langs = ['zh-CN', 'ja', 'en'];
+const baseKeys = Object.keys(i18n.DICTS['zh-CN']).sort();
+assert.ok(baseKeys.length >= 180, 'expected >= 180 i18n keys, got ' + baseKeys.length);
+
+const placeholderRe = /\{([a-zA-Z0-9_]+)\}/g;
+function extractPlaceholders(str) {
+  const set = new Set();
+  let m;
+  placeholderRe.lastIndex = 0;
+  while ((m = placeholderRe.exec(str)) !== null) set.add(m[1]);
+  return Array.from(set).sort();
+}
+
+for (const lang of langs) {
+  const dict = i18n.DICTS[lang];
+  assert.ok(dict && typeof dict === 'object', 'missing dict for ' + lang);
+  const keys = Object.keys(dict).sort();
+  const missing = baseKeys.filter((k) => !Object.prototype.hasOwnProperty.call(dict, k));
+  const extra = keys.filter((k) => !Object.prototype.hasOwnProperty.call(i18n.DICTS['zh-CN'], k));
+  assert.deepStrictEqual(missing, [], lang + ' missing keys: ' + missing.join(', '));
+  assert.deepStrictEqual(extra, [], lang + ' extra keys: ' + extra.join(', '));
+
+  for (const key of baseKeys) {
+    const val = dict[key];
+    assert.strictEqual(typeof val, 'string', lang + '.' + key + ' must be string');
+    assert.ok(val.trim().length > 0, lang + '.' + key + ' must not be empty');
+    const basePh = extractPlaceholders(i18n.DICTS['zh-CN'][key]);
+    const gotPh = extractPlaceholders(val);
+    assert.deepStrictEqual(gotPh, basePh, 'placeholder mismatch for ' + lang + '.' + key);
+  }
+}
+
+// Every data-i18n* attribute in index.html must exist in all dicts.
+const html = fs.readFileSync('./web/index.html', 'utf8');
+const htmlKeyRe = /data-i18n(?:-(?:title|placeholder|aria-label|alt))?="([^"]+)"/g;
+let hm;
+const htmlKeys = new Set();
+while ((hm = htmlKeyRe.exec(html)) !== null) htmlKeys.add(hm[1]);
+assert.ok(htmlKeys.size >= 80, 'expected >= 80 HTML i18n keys');
+for (const k of htmlKeys) {
+  for (const lang of langs) {
+    assert.ok(Object.prototype.hasOwnProperty.call(i18n.DICTS[lang], k), 'missing HTML key ' + k + ' in ' + lang);
+  }
+}
+
+// Every static t('...') key in app.js must exist in all dicts.
+const appJs = fs.readFileSync('./web/app.js', 'utf8');
+const appKeyRe = /\bt\(\s*'([a-zA-Z0-9_.-]+)'/g;
+let am;
+const appKeys = new Set();
+while ((am = appKeyRe.exec(appJs)) !== null) appKeys.add(am[1]);
+assert.ok(appKeys.size >= 80, 'expected >= 80 app.js i18n keys');
+for (const k of appKeys) {
+  for (const lang of langs) {
+    assert.ok(Object.prototype.hasOwnProperty.call(i18n.DICTS[lang], k), 'missing app.js key ' + k + ' in ' + lang);
+  }
+}
+
+// normalizeLang
+assert.strictEqual(i18n.normalizeLang('zh'), 'zh-CN');
+assert.strictEqual(i18n.normalizeLang('zh-CN'), 'zh-CN');
+assert.strictEqual(i18n.normalizeLang('zh_TW'), 'zh-CN');
+assert.strictEqual(i18n.normalizeLang('zh-Hans'), 'zh-CN');
+assert.strictEqual(i18n.normalizeLang('ja'), 'ja');
+assert.strictEqual(i18n.normalizeLang('ja-JP'), 'ja');
+assert.strictEqual(i18n.normalizeLang('jp'), 'ja');
+assert.strictEqual(i18n.normalizeLang('jp_JP'), 'ja');
+assert.strictEqual(i18n.normalizeLang('en'), 'en');
+assert.strictEqual(i18n.normalizeLang('en-US'), 'en');
+assert.strictEqual(i18n.normalizeLang('en_GB'), 'en');
+assert.strictEqual(i18n.normalizeLang('fr-FR'), '');
+assert.strictEqual(i18n.normalizeLang(''), '');
+
+// detectBrowserLang
+assert.strictEqual(i18n.detectBrowserLang({ languages: ['fr-FR', 'ja-JP', 'en-US'], language: 'fr-FR' }), 'ja');
+assert.strictEqual(i18n.detectBrowserLang({ languages: ['de-DE'], language: 'de-DE' }), 'en');
+assert.strictEqual(i18n.detectBrowserLang({ language: 'zh-HK' }), 'zh-CN');
+
+// isDefaultTitle
+for (const dt of ['', 'LanBeam · 局域网快传', 'LanBeam · LAN 高速共有', 'LanBeam · LAN Fast Share', '百里工具箱-共享']) {
+  assert.strictEqual(i18n.isDefaultTitle(dt), true, 'expected default title: ' + dt);
+}
+assert.strictEqual(i18n.isDefaultTitle('My Studio Share'), false);
+
+// resolveInitialLang: Host prefers serverLang; Remote ignores serverLang
+assert.strictEqual(i18n.resolveInitialLang({ hostMode: true, serverLang: 'ja', savedLang: 'en', browserLang: 'zh-CN' }), 'ja');
+assert.strictEqual(i18n.resolveInitialLang({ hostMode: false, serverLang: 'ja', savedLang: 'en', browserLang: 'zh-CN' }), 'en');
+assert.strictEqual(i18n.resolveInitialLang({ hostMode: false, serverLang: 'ja', savedLang: '', browserLang: 'zh-CN' }), 'zh-CN');
+assert.strictEqual(i18n.resolveInitialLang({ hostMode: false, serverLang: 'zh-CN', savedLang: '', browserLang: 'fr-FR' }), 'en');
+
+// t() interpolation and language switching
+i18n.setLang('zh-CN');
+assert.strictEqual(i18n.t('files.stats', { dirs: 2, files: 5 }), '2 文件夹 · 5 文件');
+i18n.setLang('ja');
+assert.strictEqual(i18n.t('files.stats', { dirs: 2, files: 5 }), '2 フォルダ · 5 ファイル');
+assert.strictEqual(i18n.t('access.toastDownload', { peer: 'iPhone', target: 'a.zip' }), 'iPhone が a.zip をダウンロードしました');
+i18n.setLang('en');
+assert.strictEqual(i18n.t('files.stats', { dirs: 2, files: 5 }), '2 folders · 5 files');
+assert.strictEqual(i18n.t('unknown.key.xyz'), 'unknown.key.xyz');
+
+console.log('OK keys=' + baseKeys.length + ' html=' + htmlKeys.size + ' app=' + appKeys.size);
+`
+
+	cmd := exec.Command(nodePath, "-e", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("web i18n Node checks failed: %v\noutput: %s", err, string(out))
+	}
+}
+
+func TestSensitiveJSJapaneseDetectionWithNode(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping Node-backed Japanese sensitive.js check")
+	}
+
+	script := `
+const assert = require('assert');
+const { MASK_TOKEN, maskSensitiveText } = require('./web/sensitive.js');
+
+const cases = [
+  { name: 'ja fullwidth colon password', input: 'パスワード：Abc@123456', wantSensitive: true, wantMasked: 'パスワード：' + MASK_TOKEN },
+  { name: 'ja ascii colon passcode', input: 'パスコード: 998877', wantSensitive: true, wantMasked: 'パスコード: ' + MASK_TOKEN },
+  { name: 'ja equals pin', input: '暗証番号=884422', wantSensitive: true, wantMasked: '暗証番号=' + MASK_TOKEN },
+  { name: 'ja token', input: 'トークン：tok_live_abc12345', wantSensitive: true, wantMasked: 'トークン：' + MASK_TOKEN },
+  { name: 'ja secret', input: 'シークレット: mySec_9876', wantSensitive: true, wantMasked: 'シークレット: ' + MASK_TOKEN },
+  { name: 'ja access key', input: 'アクセスキー: AK9988776655', wantSensitive: true, wantMasked: 'アクセスキー: ' + MASK_TOKEN },
+  { name: 'ja auth code', input: '認証コード：482910', wantSensitive: true, wantMasked: '認証コード：' + MASK_TOKEN },
+  { name: 'ja private key', input: '秘密鍵: priv_key_123456', wantSensitive: true, wantMasked: '秘密鍵: ' + MASK_TOKEN },
+  { name: 'ja api key', input: 'APIキー：key_99887766', wantSensitive: true, wantMasked: 'APIキー：' + MASK_TOKEN },
+  { name: 'ja wifi no colon', input: 'WiFiパスワードは MyWifi8888', wantSensitive: true, wantMasked: 'WiFiパスワードは ' + MASK_TOKEN },
+  { name: 'ja pin no colon', input: '暗証番号は 8899', wantSensitive: true, wantMasked: '暗証番号は ' + MASK_TOKEN },
+  { name: 'ja json password', input: '{"ユーザー":"taro","パスワード":"secretJa99"}', wantSensitive: true, wantMasked: '{"ユーザー":"taro","パスワード":"' + MASK_TOKEN + '"}' },
+  { name: 'ja multi kv', input: 'ID：admin パスワード：Root@2026', wantSensitive: true, wantMasked: 'ID：admin パスワード：' + MASK_TOKEN },
+
+  // Anti-false-positive negatives
+  { name: 'ja ask password', input: 'パスワードを教えてください', wantSensitive: false, wantMasked: 'パスワードを教えてください' },
+  { name: 'ja forgot password', input: 'パスワードは忘れました', wantSensitive: false, wantMasked: 'パスワードは忘れました' },
+  { name: 'ja meta screen', input: 'パスワード設定画面: /settings', wantSensitive: false, wantMasked: 'パスワード設定画面: /settings' },
+  { name: 'ja placeholder unset', input: '暗証番号：未設定', wantSensitive: false, wantMasked: '暗証番号：未設定' },
+  { name: 'ja placeholder none', input: 'パスワード：なし', wantSensitive: false, wantMasked: 'パスワード：なし' },
+];
+
+for (const tc of cases) {
+  const got = maskSensitiveText(tc.input, false);
+  assert.strictEqual(got.sensitive, tc.wantSensitive, tc.name + ' sensitive mismatch: ' + JSON.stringify(got));
+  assert.strictEqual(got.maskedText, tc.wantMasked, tc.name + ' maskedText mismatch: got=' + JSON.stringify(got.maskedText) + ' want=' + JSON.stringify(tc.wantMasked));
+}
+console.log('OK ja-sensitive ' + cases.length + ' cases');
+`
+
+	cmd := exec.Command(nodePath, "-e", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Japanese sensitive.js checks failed: %v\noutput: %s", err, string(out))
+	}
+}

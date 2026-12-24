@@ -1,10 +1,30 @@
 (() => {
   'use strict';
 
+  const I18n = window.LanBeamI18n || {
+    STORAGE_KEY: 'lanbeam_lang',
+    SUPPORTED: ['zh-CN', 'ja', 'en'],
+    normalizeLang: () => 'zh-CN',
+    detectBrowserLang: () => 'zh-CN',
+    isDefaultTitle: () => true,
+    resolveInitialLang: () => 'zh-CN',
+    getLang: () => 'zh-CN',
+    setLang: () => 'zh-CN',
+    getMeta: () => ({ code: 'zh-CN', short: '中', label: '简体中文' }),
+    t: (k) => k,
+    applyDOM: () => {},
+  };
+  const t = (key, params) => I18n.t(key, params);
+
   const MOBILE_BREAKPOINT = 900;
   function isMobileViewport() {
     return window.innerWidth < MOBILE_BREAKPOINT;
   }
+
+  const DEFAULT_HOST_PAUSED_MESSAGES = new Set([
+    '宿主机当前已暂停局域网共享，请稍后再试或联系对方恢复共享。',
+    '宿主机已暂停局域网共享',
+  ]);
 
   // ---- State ----
   const state = {
@@ -15,6 +35,7 @@
     peers: [],
     currentPath: '',
     files: [],
+    lastBreadcrumbs: [],
     selectedPaths: new Set(),
     activeTab: 'stream',
     unreadStream: 0,
@@ -26,12 +47,15 @@
     lightboxImages: [],
     lightboxIndex: -1,
     previewCopyText: '',
+    previewState: null,
     dragDepth: 0,
     hostStatus: null,
     hostQrCollapsed: localStorage.getItem('lanbeam_host_qr_collapsed') === '1',
     hostPinVisible: false,
     pausedPollTimer: null,
     isPausedOverlay: false,
+    pausedCustomMessage: '',
+    pausedLastCheckState: null,
     pausedProbeInFlight: false,
     lastPausedProbeAt: 0,
     accessLogs: [],
@@ -44,6 +68,7 @@
     lastHostQRUrl: '',
     composerSensitive: false,
     revealedSensitiveIds: new Set(),
+    activeLangTrigger: null,
   };
 
   // ---- Helpers ----
@@ -91,7 +116,7 @@
     const saved = localStorage.getItem('lanbeam_device_name');
     if (saved && saved.trim()) return saved.trim();
     const ua = navigator.userAgent || '';
-    let os = '设备';
+    let os = t('device.defaultOs');
     if (/iPhone/i.test(ua)) os = 'iPhone';
     else if (/iPad/i.test(ua)) os = 'iPad';
     else if (/Android/i.test(ua)) os = 'Android';
@@ -116,7 +141,8 @@
     setTimeout(() => node.remove(), 2600);
   }
 
-  async function copyText(text, successMsg = '已复制到剪贴板') {
+  async function copyText(text, successMsg) {
+    const okMsg = successMsg || t('toast.copied');
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -130,14 +156,239 @@
         document.execCommand('copy');
         ta.remove();
       }
-      toast(successMsg, 'success');
+      toast(okMsg, 'success');
     } catch {
-      toast('复制失败，请手动选择复制', 'error');
+      toast(t('toast.copyFailed'), 'error');
     }
   }
 
   function isHostPausedError(status, data) {
     return status === 503 && !!(data && (data.code === 'HOST_PAUSED' || data.paused === true));
+  }
+
+  function localizeServerError(code, fallbackMsg, status) {
+    switch (code) {
+      case 'HOST_PAUSED':
+        return t('error.hostPaused');
+      case 'DIR_PAUSED':
+        return t('error.dirPaused');
+      case 'INVALID_PIN':
+        return t('error.invalidPin');
+      case 'READ_ONLY':
+        return t('error.readOnly');
+      case 'DELETE_DISABLED':
+        return t('error.deleteDisabled');
+      default:
+        if (fallbackMsg) return fallbackMsg;
+        if (status) return t('error.requestFailed', { status });
+        return t('transfer.failed');
+    }
+  }
+
+  function localizeFirewallProfile(profile) {
+    switch (profile) {
+      case 'Public': return t('fw.profile.public');
+      case 'Private': return t('fw.profile.private');
+      case 'Domain': return t('fw.profile.domain');
+      case 'ufw': return 'ufw';
+      case 'firewalld': return 'firewalld';
+      default: return profile || t('fw.profile.unknown');
+    }
+  }
+
+  function formatFirewallReason(fw) {
+    if (!fw || !fw.blocked) return '';
+    const port = (state.hostStatus && state.hostStatus.port) || window.location.port || '';
+    const profile = localizeFirewallProfile(fw.profile);
+    if (fw.explicitBlock) {
+      return t('fw.reason.explicitBlock', { rule: fw.blockRuleName || 'lanbeam', profile });
+    }
+    if (fw.profile === 'ufw') {
+      return port ? t('fw.reason.ufwPort', { port }) : t('fw.reason.ufw');
+    }
+    if (fw.profile === 'firewalld') {
+      return port ? t('fw.reason.firewalldPort', { port }) : t('fw.reason.firewalld');
+    }
+    if (fw.profile === 'Public' || fw.profile === 'Private' || fw.profile === 'Domain' || fw.silentDrop) {
+      if (fw.silentDrop) {
+        return port ? t('fw.reason.winSilentDropPort', { profile, port }) : t('fw.reason.winSilentDrop', { profile });
+      }
+      return port ? t('fw.reason.winBlockInboundPort', { profile, port }) : t('fw.reason.winBlockInbound', { profile });
+    }
+    if (fw.reason && (I18n.getLang() === 'zh-CN' || !/[\u4e00-\u9fa5]/.test(fw.reason))) {
+      return fw.reason;
+    }
+    return t('fw.reason.generic');
+  }
+
+  function getDisplayTitle(info = state.info) {
+    if (info && info.title) {
+      if (info.customTitle === true) return info.title;
+      if (info.customTitle === false || I18n.isDefaultTitle(info.title)) {
+        return t('app.title');
+      }
+      return info.title;
+    }
+    return t('app.title');
+  }
+
+  function applyDisplayTitle() {
+    const title = getDisplayTitle();
+    document.title = title;
+    const ids = ['auth-title', 'app-title', 'paused-title', 'about-app-name'];
+    for (const id of ids) {
+      const node = $(id);
+      if (node) node.textContent = title;
+    }
+    document.querySelectorAll('.auth-logo, .brand-logo').forEach((img) => {
+      img.setAttribute('alt', title);
+    });
+    document.querySelectorAll('svg.brand-logo title, svg.auth-logo title, svg.about-logo title').forEach((svgTitle) => {
+      svgTitle.textContent = title;
+    });
+  }
+
+  function updateLangControls() {
+    const lang = I18n.getLang();
+    const meta = I18n.getMeta(lang);
+    document.querySelectorAll('.lang-btn-code').forEach((node) => {
+      node.textContent = meta.short;
+    });
+    document.querySelectorAll('.lang-option[data-lang-choice]').forEach((btn) => {
+      const active = btn.getAttribute('data-lang-choice') === lang;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+    const cfgLang = $('cfg-language');
+    if (cfgLang && $('host-settings-modal').classList.contains('hidden')) {
+      cfgLang.value = lang;
+    }
+  }
+
+  function closeLangPopover() {
+    const pop = $('lang-popover');
+    if (pop) pop.classList.add('hidden');
+    document.querySelectorAll('[data-lang-trigger="1"]').forEach((btn) => {
+      btn.setAttribute('aria-expanded', 'false');
+    });
+    state.activeLangTrigger = null;
+  }
+
+  function toggleLangPopover(triggerBtn) {
+    const pop = $('lang-popover');
+    if (!pop || !triggerBtn) return;
+    if (!pop.classList.contains('hidden') && state.activeLangTrigger === triggerBtn) {
+      closeLangPopover();
+      return;
+    }
+    const peersPop = $('peers-popover');
+    if (peersPop) peersPop.classList.add('hidden');
+
+    closeLangPopover();
+    state.activeLangTrigger = triggerBtn;
+    triggerBtn.setAttribute('aria-expanded', 'true');
+    const rect = triggerBtn.getBoundingClientRect();
+    const rightOffset = Math.max(8, Math.round(window.innerWidth - rect.right));
+    const topOffset = Math.max(8, Math.round(rect.bottom + 6));
+    pop.style.top = `${topOffset}px`;
+    pop.style.right = `${rightOffset}px`;
+    pop.classList.remove('hidden');
+  }
+
+  function renderAccessLogs() {
+    renderHostAccessModal();
+  }
+
+  function refreshOpenModalsOnLanguageChange() {
+    if (!$('qr-modal').classList.contains('hidden')) {
+      openQRModal(true);
+    }
+    if (!$('host-access-modal').classList.contains('hidden')) {
+      renderAccessLogs();
+    }
+    if (!$('paused-screen').classList.contains('hidden')) {
+      renderPausedScreenText();
+    }
+    if (!$('host-settings-modal').classList.contains('hidden')) {
+      setHostSettingsPinVisible($('hs-pin').type === 'text');
+      const cfgLang = $('cfg-language');
+      if (cfgLang) cfgLang.value = I18n.getLang();
+    }
+    if (!$('preview-modal').classList.contains('hidden') && state.previewState) {
+      const ps = state.previewState;
+      $('preview-title').textContent = ps.att.name;
+      if (ps.binary) {
+        const body = $('preview-body');
+        body.innerHTML = '';
+        body.appendChild(el('div', { className: 'empty-state' },
+          el('div', { className: 'empty-icon', textContent: '💾' }),
+          el('p', { className: 'empty-title', textContent: t('preview.binaryTitle') }),
+          el('p', { className: 'empty-desc', textContent: t('preview.binaryDesc') }),
+        ));
+      } else if (ps.truncated) {
+        const note = $('preview-body').querySelector('.preview-note');
+        if (note) note.textContent = t('preview.truncated');
+      }
+    }
+  }
+
+  function applyLanguageToUI() {
+    I18n.applyDOM();
+    applyDisplayTitle();
+    updateLangControls();
+    $('device-name-label').textContent = state.deviceName || t('topbar.myDevice');
+    if (state.info) {
+      applyModeUI(state.info);
+    }
+    if (state.hostStatus) {
+      renderHostStatus(state.hostStatus);
+    }
+    renderPeers(state.peers);
+    renderMessages(false);
+    if (state.lastBreadcrumbs && state.lastBreadcrumbs.length > 0) {
+      renderBreadcrumbs(state.lastBreadcrumbs);
+    }
+    if (state.info && !isDirInteractionBlocked()) {
+      renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
+    } else {
+      updateBatchBar();
+    }
+    renderTransfers();
+    renderAccessLogs();
+    refreshOpenModalsOnLanguageChange();
+  }
+
+  async function setLanguage(lang, { syncHost = true } = {}) {
+    const norm = I18n.normalizeLang(lang);
+    if (!norm) return;
+    const isHost = !!(state.info && state.info.hostMode);
+    I18n.setLang(norm, { persist: !isHost });
+    if (isHost) {
+      if (state.info) state.info.language = norm;
+      if (state.hostStatus) state.hostStatus.language = norm;
+    }
+    applyLanguageToUI();
+
+    if (isHost && syncHost) {
+      try {
+        const res = await apiFetch('/api/host/language', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ language: norm }),
+        });
+        if (res && res.status) {
+          if (state.info) {
+            state.info.language = res.status.language;
+            state.info.title = res.status.title;
+            state.info.customTitle = !I18n.isDefaultTitle(res.status.title);
+          }
+          renderHostStatus(res.status);
+          applyDisplayTitle();
+        }
+      } catch (err) {
+        toast(t('toast.langSwitchFailed', { error: err.message }), 'error');
+      }
+    }
   }
 
   function shouldSendOnKeydown(ev, composing) {
@@ -149,21 +400,27 @@
     const res = await fetch(url, opts);
     if (res.status === 401) {
       showAuthScreen();
-      throw new Error('需要口令认证');
+      const err = new Error(t('error.authRequired'));
+      err.code = 'AUTH_REQUIRED';
+      throw err;
     }
     const ct = res.headers.get('Content-Type') || '';
     const data = ct.includes('application/json') ? await res.json() : await res.text();
     if (!res.ok) {
+      const code = (data && typeof data === 'object' && data.code) ? data.code : '';
       if (isHostPausedError(res.status, data)) {
         if (!(state.info && state.info.hostMode)) {
-          showPausedScreen(data.error);
+          showPausedScreen(data && data.error);
         }
-        const err = new Error(data.error || '宿主机已暂停局域网共享');
+        const err = new Error(localizeServerError('HOST_PAUSED', data && data.error, res.status));
         err.code = 'HOST_PAUSED';
         throw err;
       }
-      const msg = (data && data.error) ? data.error : `请求失败 (${res.status})`;
-      throw new Error(msg);
+      const rawMsg = (data && typeof data === 'object' && data.error) ? data.error : '';
+      const msg = localizeServerError(code, rawMsg, res.status);
+      const err = new Error(msg);
+      if (code) err.code = code;
+      throw err;
     }
     return data;
   }
@@ -178,7 +435,7 @@
 
   function fileBadgeText(name) {
     const idx = name.lastIndexOf('.');
-    if (idx <= 0 || idx === name.length - 1) return 'FILE';
+    if (idx <= 0 || idx === name.length - 1) return t('files.badgeFallback');
     return name.slice(idx + 1).toUpperCase().slice(0, 5);
   }
 
@@ -237,7 +494,8 @@
 
   // ---- Dialog Helper ----
   let dialogResolve = null;
-  function openDialog({ title, message = '', inputDefault = null, placeholder = '', confirmText = '确定', danger = false }) {
+  function openDialog({ title, message = '', inputDefault = null, placeholder = '', confirmText, danger = false }) {
+    const okLabel = confirmText || t('common.ok');
     return new Promise((resolve) => {
       dialogResolve = resolve;
       $('dialog-title').textContent = title;
@@ -253,7 +511,7 @@
         input.value = '';
       }
       const btn = $('dialog-confirm-btn');
-      btn.textContent = confirmText;
+      btn.textContent = okLabel;
       btn.className = `btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`;
       $('dialog-modal').classList.remove('hidden');
       setTimeout(() => {
@@ -279,6 +537,7 @@
   // ---- Auth & Bootstrap ----
   function showAuthScreen() {
     hidePausedScreen();
+    closeLangPopover();
     $('app').classList.add('hidden');
     $('auth-screen').classList.remove('hidden');
     if (state.eventSource) {
@@ -288,12 +547,29 @@
     setTimeout(() => $('auth-pin-input').focus(), 20);
   }
 
+  function renderPausedScreenText() {
+    $('paused-title').textContent = getDisplayTitle();
+    $('paused-message').textContent = state.pausedCustomMessage || t('paused.defaultMessage');
+    if (state.pausedLastCheckState) {
+      const key = state.pausedLastCheckState.kind === 'unreachable'
+        ? 'paused.unreachableStatus'
+        : 'paused.stillPausedStatus';
+      $('paused-status-text').textContent = t(key, { time: state.pausedLastCheckState.time });
+    } else {
+      $('paused-status-text').textContent = t('paused.waiting');
+    }
+  }
+
   function showPausedScreen(message) {
     if (state.eventSource) {
       state.eventSource.close();
       state.eventSource = null;
     }
+    closeLangPopover();
     state.isPausedOverlay = true;
+    state.pausedLastCheckState = null;
+    const trimmed = typeof message === 'string' ? message.trim() : '';
+    state.pausedCustomMessage = (trimmed && !DEFAULT_HOST_PAUSED_MESSAGES.has(trimmed)) ? trimmed : '';
     $('app').classList.add('hidden');
     $('auth-screen').classList.add('hidden');
     $('qr-modal').classList.add('hidden');
@@ -301,9 +577,7 @@
     $('preview-modal').classList.add('hidden');
     $('dialog-modal').classList.add('hidden');
     $('peers-popover').classList.add('hidden');
-    $('paused-title').textContent = (state.info && state.info.title) || 'LanBeam · 局域网快传';
-    $('paused-message').textContent = message || '宿主机当前已暂停局域网共享，请稍后再试或联系对方恢复共享。';
-    $('paused-status-text').textContent = '等待宿主机恢复共享，恢复后将自动重新连接…';
+    renderPausedScreenText();
     $('paused-screen').classList.remove('hidden');
     if (state.pausedPollTimer) clearInterval(state.pausedPollTimer);
     state.pausedPollTimer = setInterval(() => checkHostResumed(false), 3000);
@@ -315,6 +589,8 @@
       state.pausedPollTimer = null;
     }
     state.isPausedOverlay = false;
+    state.pausedCustomMessage = '';
+    state.pausedLastCheckState = null;
     $('paused-screen').classList.add('hidden');
   }
 
@@ -326,22 +602,26 @@
       const data = res.ok ? await res.json() : null;
       if (data && data.paused === false) {
         hidePausedScreen();
-        toast('宿主机已恢复局域网共享，已自动重连', 'success');
+        toast(t('toast.hostResumed'), 'success');
         await bootstrap();
         return;
       }
       if (manual) {
         const now = new Date();
         const pad = (n) => String(n).padStart(2, '0');
-        $('paused-status-text').textContent = `宿主机仍处于暂停状态（${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} 检查），请稍后再试`;
-        toast('宿主机仍处于暂停状态，请稍后再试', 'warning');
+        const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+        state.pausedLastCheckState = { kind: 'stillPaused', time: timeStr };
+        renderPausedScreenText();
+        toast(t('toast.hostStillPaused'), 'warning');
       }
     } catch {
       if (manual) {
         const now = new Date();
         const pad = (n) => String(n).padStart(2, '0');
-        $('paused-status-text').textContent = `暂无法连接宿主机（${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} 检查），正在继续等待…`;
-        toast('暂无法连接宿主机，正在继续等待', 'warning');
+        const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+        state.pausedLastCheckState = { kind: 'unreachable', time: timeStr };
+        renderPausedScreenText();
+        toast(t('toast.hostUnreachable'), 'warning');
       }
     } finally {
       if (manual) btn.disabled = false;
@@ -360,7 +640,7 @@
       if (!res.ok) return;
       const info = await res.json();
       if (info && info.paused) {
-        toast(info.message || '宿主机已暂停局域网共享', 'warning');
+        toast(t('error.hostPaused'), 'warning');
         showPausedScreen(info.message);
       }
     } catch {
@@ -374,11 +654,18 @@
     try {
       const info = await fetch('/api/info', { cache: 'no-store' }).then((r) => r.json());
       state.info = info;
-      const title = info.title || 'LanBeam · 局域网快传';
-      document.title = title;
-      $('auth-title').textContent = title;
-      $('app-title').textContent = title;
-      $('paused-title').textContent = title;
+      const initialLang = I18n.resolveInitialLang({
+        hostMode: !!info.hostMode,
+        serverLang: info.language || '',
+      });
+      I18n.setLang(initialLang, { persist: false });
+      I18n.applyDOM();
+      applyDisplayTitle();
+      updateLangControls();
+      renderPeers(state.peers);
+      updateBatchBar();
+      renderAccessLogs();
+
       const verEl = $('about-version');
       if (verEl && info.version) verEl.textContent = `v${info.version}`;
 
@@ -412,7 +699,7 @@
         } catch {}
       }
     } catch (err) {
-      toast('连接服务失败: ' + err.message, 'error');
+      toast(t('toast.connectFailed', { error: err.message }), 'error');
     }
   }
 
@@ -431,7 +718,7 @@
     const paneBtn = $('pane-dir-pause-btn');
     if (isHost) {
       paneBtn.classList.remove('hidden');
-      paneBtn.textContent = dirPaused ? '恢复目录共享' : '暂停目录共享';
+      paneBtn.textContent = dirPaused ? t('files.resumeShare') : t('files.pauseShare');
       paneBtn.className = `btn btn-xs ${dirPaused ? 'btn-primary' : 'btn-secondary'}`;
       $('dir-host-paused-banner').classList.toggle('hidden', !dirPaused);
     } else {
@@ -444,20 +731,22 @@
     $('btn-refresh-files').classList.toggle('hidden', remoteBlocked);
     $('files-paused-state').classList.toggle('hidden', !remoteBlocked);
     if (remoteBlocked) {
-      $('dir-stats').textContent = '已暂停';
+      $('dir-stats').textContent = t('files.pausedTag');
     }
   }
 
   function applyModeUI(info) {
     const badges = $('mode-badges');
     badges.innerHTML = '';
-    if (info.readOnly) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: '只读模式' }));
-    if (info.dirPaused) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: '目录已暂停' }));
-    if (info.allowDelete && !info.readOnly) badges.appendChild(el('span', { className: 'badge badge-danger', textContent: '允许删除' }));
-    if (info.authRequired) badges.appendChild(el('span', { className: 'badge badge-info', textContent: '口令保护' }));
+    if (info.readOnly) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: t('badge.readOnly') }));
+    if (info.dirPaused) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: t('badge.dirPaused') }));
+    if (info.allowDelete && !info.readOnly) badges.appendChild(el('span', { className: 'badge badge-danger', textContent: t('badge.allowDelete') }));
+    if (info.authRequired) badges.appendChild(el('span', { className: 'badge badge-info', textContent: t('badge.pinProtected') }));
 
     $('logout-btn').classList.toggle('hidden', !info.authRequired || !!info.hostMode);
-    $('inbox-hint').textContent = info.inboxDir ? `附件存入 ${info.inboxDir}/` : '附件存入根目录';
+    $('inbox-hint').textContent = info.inboxDir
+      ? t('stream.inboxDir', { dir: info.inboxDir })
+      : t('stream.inboxRoot');
 
     // Hide write controls in read-only mode
     const ro = !!info.readOnly;
@@ -533,28 +822,45 @@
       const isHost = !!(state.info && state.info.hostMode);
       const prevDirPaused = !!(state.info && state.info.dirPaused);
       if (data.paused === true && !isHost) {
-        toast(data.message || '宿主机已暂停局域网共享', 'warning');
+        toast(t('error.hostPaused'), 'warning');
         showPausedScreen(data.message);
         return;
       }
       if (state.info) {
         if (typeof data.paused === 'boolean') state.info.paused = data.paused;
         if (typeof data.dirPaused === 'boolean') state.info.dirPaused = data.dirPaused;
+        if (typeof data.title === 'string') state.info.title = data.title;
+        if (typeof data.customTitle === 'boolean') state.info.customTitle = data.customTitle;
+        if (isHost && typeof data.language === 'string' && data.language) {
+          state.info.language = data.language;
+        }
       }
       if (isHost && state.hostStatus) {
         if (typeof data.paused === 'boolean') state.hostStatus.paused = data.paused;
         if (typeof data.dirPaused === 'boolean') state.hostStatus.dirPaused = data.dirPaused;
         if (typeof data.trayIdleAutoPause === 'boolean') state.hostStatus.trayIdleAutoPause = data.trayIdleAutoPause;
         if (typeof data.trayIdleMinutes === 'number' && data.trayIdleMinutes > 0) state.hostStatus.trayIdleMinutes = data.trayIdleMinutes;
-        renderHostStatus(state.hostStatus);
-      } else if (state.info) {
-        applyModeUI(state.info);
+        if (typeof data.language === 'string' && data.language) state.hostStatus.language = data.language;
+        if (typeof data.title === 'string' && data.title) state.hostStatus.title = data.title;
       }
+
+      const incomingHostLang = isHost && typeof data.language === 'string' ? I18n.normalizeLang(data.language) : '';
+      if (incomingHostLang && incomingHostLang !== I18n.getLang()) {
+        setLanguage(incomingHostLang, { syncHost: false });
+      } else {
+        if (isHost && state.hostStatus) {
+          renderHostStatus(state.hostStatus);
+        } else if (state.info) {
+          applyModeUI(state.info);
+        }
+        applyDisplayTitle();
+      }
+
       if (typeof data.dirPaused === 'boolean' && data.dirPaused !== prevDirPaused) {
         renderMessages(false);
         if (!isHost) {
           toast(
-            data.dirPaused ? '宿主机已暂停共享目录（实时收发流仍可正常使用）' : '宿主机已恢复共享目录',
+            data.dirPaused ? t('toast.remoteDirPaused') : t('toast.remoteDirResumed'),
             data.dirPaused ? 'warning' : 'success',
           );
         }
@@ -597,11 +903,12 @@
         state.unreadAccessCount++;
         updateAccessBadge();
       } else {
-        renderHostAccessModal();
+        renderAccessLogs();
       }
       const meta = accessActionMeta(entry.action);
-      const peerLabel = entry.peerName || entry.peerIP || '局域网设备';
-      toast(`${peerLabel} ${meta.verb} ${entry.name || entry.path || '共享目录'}`, '');
+      const peerLabel = entry.peerName || entry.peerIP || t('device.lanPeer');
+      const targetLabel = entry.name || entry.path || t('access.sharedRoot');
+      toast(t(meta.toastKey, { peer: peerLabel, target: targetLabel }), '');
     });
 
     es.addEventListener('host.access.cleared', () => {
@@ -610,7 +917,7 @@
       state.accessStats = {};
       state.unreadAccessCount = 0;
       updateAccessBadge();
-      renderHostAccessModal();
+      renderAccessLogs();
       renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
     });
 
@@ -629,11 +936,11 @@
 
   function renderPeers(peers) {
     state.peers = peers || [];
-    $('peers-count').textContent = `${state.peers.length} 在线`;
+    $('peers-count').textContent = t('topbar.peersCount', { count: state.peers.length });
     const list = $('peers-list');
     const frag = document.createDocumentFragment();
     for (const p of state.peers) {
-      const name = p.id === state.clientId ? `${p.name} (本机)` : p.name;
+      const name = p.id === state.clientId ? t('peers.selfSuffix', { name: p.name }) : p.name;
       frag.appendChild(el('li', {},
         el('span', { textContent: name }),
         el('span', { className: 'peer-ip', textContent: p.ip || '' }),
@@ -671,8 +978,8 @@
   function createEmptyStreamNode() {
     return el('div', { id: 'stream-empty', className: 'empty-state' },
       el('div', { className: 'empty-icon', textContent: '⚡' }),
-      el('p', { className: 'empty-title', textContent: '随时随地互传一切' }),
-      el('p', { className: 'empty-desc', textContent: '输入文字/代码，按 Ctrl+V 粘贴截图，或直接拖入任意软件、文件与文件夹' }),
+      el('p', { className: 'empty-title', textContent: t('stream.emptyTitle') }),
+      el('p', { className: 'empty-desc', textContent: t('stream.emptyDesc') }),
     );
   }
 
@@ -723,16 +1030,16 @@
       if (isSensitive) {
         const revealBtn = el('button', {
           className: 'btn btn-xs btn-ghost',
-          title: revealed ? '重新隐藏敏感内容' : '临时显示原文',
-          textContent: revealed ? '隐藏' : '显示',
+          title: revealed ? t('stream.hideTitle') : t('stream.revealTitle'),
+          textContent: revealed ? t('common.hide') : t('common.show'),
           'aria-pressed': revealed ? 'true' : 'false',
           onClick: () => {
             revealed = !revealed;
             if (revealed) state.revealedSensitiveIds.add(msg.id);
             else state.revealedSensitiveIds.delete(msg.id);
             renderMessageTextNode(textNode, msg, sec, revealed);
-            revealBtn.textContent = revealed ? '隐藏' : '显示';
-            revealBtn.title = revealed ? '重新隐藏敏感内容' : '临时显示原文';
+            revealBtn.textContent = revealed ? t('common.hide') : t('common.show');
+            revealBtn.title = revealed ? t('stream.hideTitle') : t('stream.revealTitle');
             revealBtn.setAttribute('aria-pressed', revealed ? 'true' : 'false');
           },
         });
@@ -741,28 +1048,28 @@
 
       actions.appendChild(el('button', {
         className: 'btn btn-xs btn-ghost',
-        title: isSensitive ? '复制完整原文' : '复制文字',
-        textContent: '复制',
-        onClick: () => copyText(msg.text, isSensitive ? '已复制完整原文到剪贴板' : '已复制到剪贴板'),
+        title: isSensitive ? t('stream.copySecretTitle') : t('stream.copyTextTitle'),
+        textContent: t('common.copy'),
+        onClick: () => copyText(msg.text, isSensitive ? t('toast.copiedOriginal') : t('toast.copied')),
       }));
     }
     if (!ro) {
       actions.appendChild(el('button', {
         className: 'btn btn-xs btn-ghost',
-        title: '仅删除此消息卡片（不删磁盘文件）',
+        title: t('stream.deleteCardTitle'),
         textContent: '✕',
         onClick: () => deleteMessage(msg.id),
       }));
     }
 
     const metaLeft = el('div', { className: 'msg-meta-left' },
-      el('span', { className: 'msg-sender', textContent: msg.sender || 'Anonymous' }),
+      el('span', { className: 'msg-sender', textContent: msg.sender || t('device.anonymous') }),
       el('span', { className: 'msg-time', textContent: formatTime(msg.createdAt) }),
     );
     if (isSensitive) {
       metaLeft.appendChild(el('span', {
         className: 'badge badge-secret',
-        textContent: msg.sensitive ? '🔒 密文' : '🔒 敏感信息',
+        textContent: msg.sensitive ? t('stream.badgeManualSecret') : t('stream.badgeAutoSecret'),
       }));
     }
 
@@ -859,13 +1166,13 @@
           el('div', { className: 'att-badge folder', textContent: '📁' }),
           el('div', { className: 'att-info' },
             el('div', { className: 'att-name', textContent: att.name, title: att.name }),
-            el('div', { className: 'att-sub', textContent: `${att.fileCount || 0} 个文件 · ${formatBytes(att.size)}` }),
+            el('div', { className: 'att-sub', textContent: t('stream.folderMeta', { count: att.fileCount || 0, size: formatBytes(att.size) }) }),
           ),
         ),
         el('div', { className: 'att-btns' },
           !isDirInteractionBlocked() ? el('button', {
             className: 'btn btn-xs btn-secondary',
-            textContent: '浏览',
+            textContent: t('stream.browse'),
             onClick: () => {
               loadFiles(att.relPath);
               if (isMobileViewport()) switchTab('files');
@@ -875,7 +1182,7 @@
             className: 'btn btn-xs btn-primary',
             href: zipURL(att.relPath),
             download: `${att.name}.zip`,
-            textContent: '打包下载',
+            textContent: t('stream.downloadZip'),
           }),
         ),
       );
@@ -884,7 +1191,7 @@
     if (att.kind === 'image') {
       const wrap = el('div', {
         className: 'att-image-wrap',
-        title: `${att.name} (${formatBytes(att.size)}) — 点击查看大图`,
+        title: t('stream.imageZoomTitle', { name: att.name, size: formatBytes(att.size) }),
         onClick: () => openImageLightbox(att),
       }, el('img', {
         src: downloadURL(att.relPath, true),
@@ -895,7 +1202,7 @@
       return el('div', {}, wrap,
         el('div', { className: 'att-sub', style: 'margin-top:4px;display:flex;gap:8px;align-items:center;' },
           el('span', { textContent: `${att.name} · ${formatBytes(att.size)}` }),
-          el('a', { href: downloadURL(att.relPath), download: att.name, textContent: '下载', style: 'color:var(--primary)' }),
+          el('a', { href: downloadURL(att.relPath), download: att.name, textContent: t('common.download'), style: 'color:var(--primary)' }),
         ),
       );
     }
@@ -905,7 +1212,7 @@
         el('video', { src: downloadURL(att.relPath, true), controls: true, preload: 'metadata' }),
         el('div', { className: 'att-sub', style: 'margin-top:4px;display:flex;gap:8px;align-items:center;' },
           el('span', { textContent: `${att.name} · ${formatBytes(att.size)}` }),
-          el('a', { href: downloadURL(att.relPath), download: att.name, textContent: '下载', style: 'color:var(--primary)' }),
+          el('a', { href: downloadURL(att.relPath), download: att.name, textContent: t('common.download'), style: 'color:var(--primary)' }),
         ),
       );
     }
@@ -915,7 +1222,7 @@
         el('audio', { src: downloadURL(att.relPath, true), controls: true, preload: 'metadata' }),
         el('div', { className: 'att-sub', style: 'margin-top:4px;display:flex;gap:8px;align-items:center;' },
           el('span', { textContent: `${att.name} · ${formatBytes(att.size)}` }),
-          el('a', { href: downloadURL(att.relPath), download: att.name, textContent: '下载', style: 'color:var(--primary)' }),
+          el('a', { href: downloadURL(att.relPath), download: att.name, textContent: t('common.download'), style: 'color:var(--primary)' }),
         ),
       );
     }
@@ -925,7 +1232,7 @@
     if (canPreview) {
       btns.appendChild(el('button', {
         className: 'btn btn-xs btn-secondary',
-        textContent: '预览',
+        textContent: t('common.preview'),
         onClick: () => openFilePreview(att),
       }));
     }
@@ -933,7 +1240,7 @@
       className: 'btn btn-xs btn-primary',
       href: downloadURL(att.relPath),
       download: att.name,
-      textContent: '下载',
+      textContent: t('common.download'),
     }));
 
     return el('div', { className: 'att-card' },
@@ -1008,7 +1315,7 @@
       renderFiles(data.totalDirs || 0, data.totalFiles || 0);
     } catch (err) {
       if (err && err.code === 'HOST_PAUSED') return;
-      if (err && typeof err.message === 'string' && err.message.includes('paused')) {
+      if (err && (err.code === 'DIR_PAUSED' || (typeof err.message === 'string' && err.message.includes('paused')))) {
         if (state.info) {
           state.info.dirPaused = true;
           applyModeUI(state.info);
@@ -1020,14 +1327,16 @@
   }
 
   function renderBreadcrumbs(crumbs) {
+    state.lastBreadcrumbs = crumbs || [];
     const nav = $('breadcrumbs');
     nav.innerHTML = '';
-    crumbs.forEach((c, idx) => {
+    state.lastBreadcrumbs.forEach((c, idx) => {
       if (idx > 0) nav.appendChild(el('span', { className: 'crumb-sep', textContent: '/' }));
-      const isLast = idx === crumbs.length - 1;
+      const isLast = idx === state.lastBreadcrumbs.length - 1;
+      const label = c.path === '' ? t('files.root') : c.name;
       nav.appendChild(el('button', {
         className: `crumb ${isLast ? 'current' : ''}`,
-        textContent: c.name,
+        textContent: label,
         onClick: isLast ? null : () => loadFiles(c.path),
       }));
     });
@@ -1036,7 +1345,7 @@
   function updateBatchBar() {
     const count = state.selectedPaths.size;
     $('batch-bar').classList.toggle('hidden', count === 0);
-    $('batch-count').textContent = `已选 ${count} 项`;
+    $('batch-count').textContent = t('files.batchCount', { count });
     const allChk = $('chk-select-all');
     allChk.checked = state.files.length > 0 && count === state.files.length;
     allChk.indeterminate = count > 0 && count < state.files.length;
@@ -1044,7 +1353,7 @@
 
   function renderFiles(totalDirs, totalFiles) {
     state.lastDirTotals = { dirs: totalDirs, files: totalFiles };
-    $('dir-stats').textContent = `${totalDirs} 文件夹 · ${totalFiles} 文件`;
+    $('dir-stats').textContent = t('files.stats', { dirs: totalDirs, files: totalFiles });
     const list = $('files-list');
     $('files-empty').classList.toggle('hidden', state.files.length > 0);
     const frag = document.createDocumentFragment();
@@ -1079,14 +1388,15 @@
           className: 'btn btn-xs btn-secondary',
           href: zipURL(entry.relPath),
           download: `${entry.name}.zip`,
-          textContent: '打包',
-          title: '流式打包为 .zip 下载',
+          textContent: t('files.actionZip'),
+          title: t('files.actionZipTitle'),
         }));
       } else {
         if (['image', 'video', 'audio', 'pdf', 'text'].includes(entry.kind)) {
           actions.appendChild(el('button', {
             className: 'btn btn-xs btn-ghost',
-            textContent: '预览',
+            textContent: t('files.actionPreview'),
+            title: t('files.actionPreviewTitle'),
             onClick: () => openFilePreview(entry),
           }));
         }
@@ -1094,15 +1404,16 @@
           className: 'btn btn-xs btn-secondary',
           href: downloadURL(entry.relPath),
           download: entry.name,
-          textContent: '下载',
+          textContent: t('files.actionDownload'),
+          title: t('files.actionDownloadTitle'),
         }));
       }
       if (canDelete) {
         actions.appendChild(el('button', {
           className: 'btn btn-xs btn-ghost',
-          title: '物理删除宿主机文件',
+          title: t('files.actionDeleteTitle'),
           style: 'color:var(--danger)',
-          textContent: '删除',
+          textContent: t('files.actionDelete'),
           onClick: () => confirmDeleteFiles([entry.relPath]),
         }));
       }
@@ -1115,9 +1426,9 @@
         const st = state.accessStats && state.accessStats[entry.relPath];
         if (st && (st.previewCount > 0 || st.downloadCount > 0)) {
           const tipParts = [];
-          if (st.previewCount > 0) tipParts.push(`预览 ${st.previewCount} 次`);
-          if (st.downloadCount > 0) tipParts.push(`下载/打包 ${st.downloadCount} 次`);
-          if (st.lastPeer) tipParts.push(`最近：${st.lastPeer}`);
+          if (st.previewCount > 0) tipParts.push(t('files.accessTipPreview', { count: st.previewCount }));
+          if (st.downloadCount > 0) tipParts.push(t('files.accessTipDownload', { count: st.downloadCount }));
+          if (st.lastPeer) tipParts.push(t('files.accessTipLastPeer', { peer: st.lastPeer }));
           if (st.lastAt) tipParts.push(formatTime(st.lastAt));
           const pills = el('span', { className: 'file-access-pills', title: tipParts.join(' · ') });
           if (st.previewCount > 0) {
@@ -1145,11 +1456,13 @@
 
   async function confirmDeleteFiles(paths) {
     if (!paths.length) return;
-    const label = paths.length === 1 ? `「${paths[0]}」` : `${paths.length} 个所选项目`;
+    const label = paths.length === 1
+      ? t('files.deleteSingleLabel', { path: paths[0] })
+      : t('files.deleteMultiLabel', { count: paths.length });
     const ok = await openDialog({
-      title: '确认删除宿主机文件',
-      message: `即将从磁盘永久删除 ${label}，此操作无法撤销，是否继续？`,
-      confirmText: '确认删除',
+      title: t('files.deleteDialogTitle'),
+      message: t('files.deleteDialogMessage', { label }),
+      confirmText: t('files.deleteDialogConfirm'),
       danger: true,
     });
     if (!ok) return;
@@ -1157,24 +1470,30 @@
       try {
         await apiFetch(`/api/files?path=${encodeURIComponent(p)}`, { method: 'DELETE' });
       } catch (err) {
-        toast(`删除失败 (${p}): ${err.message}`, 'error');
+        toast(t('toast.deleteFailed', { path: p, error: err.message }), 'error');
       }
     }
-    toast('删除完成', 'success');
+    toast(t('toast.deleteDone'), 'success');
     loadFiles(state.currentPath);
   }
 
   async function downloadBatchZip() {
     const paths = Array.from(state.selectedPaths);
     if (!paths.length) return;
-    toast('正在流式打包下载...', 'success');
+    toast(t('toast.zipStarting'), 'success');
     try {
       const res = await fetch('/api/zip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths }),
       });
-      if (!res.ok) throw new Error(`打包失败 (${res.status})`);
+      if (!res.ok) {
+        let parsed = null;
+        try { parsed = await res.json(); } catch {}
+        const code = (parsed && parsed.code) || '';
+        const msg = code ? localizeServerError(code, parsed && parsed.error, res.status) : t('error.zipFailed', { status: res.status });
+        throw new Error(msg);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = el('a', { href: url, download: paths.length === 1 ? `${paths[0].split('/').pop()}.zip` : 'lanbeam-files.zip' });
@@ -1210,6 +1529,7 @@
     $('preview-next-btn').classList.toggle('hidden', !showGalleryNav);
     $('preview-copy-btn').classList.add('hidden');
     state.previewCopyText = '';
+    state.previewState = { att, showGalleryNav, binary: false, truncated: false };
 
     modal.classList.remove('hidden');
 
@@ -1222,20 +1542,22 @@
     } else if (att.kind === 'pdf') {
       body.appendChild(el('iframe', { src: downloadURL(att.relPath, true), title: att.name }));
     } else {
-      body.appendChild(el('div', { textContent: '加载预览中...' }));
+      body.appendChild(el('div', { textContent: t('preview.loading') }));
       try {
         const data = await apiFetch(`/api/preview?path=${encodeURIComponent(att.relPath)}`);
         body.innerHTML = '';
         if (data.binary) {
+          if (state.previewState) state.previewState.binary = true;
           body.appendChild(el('div', { className: 'empty-state' },
             el('div', { className: 'empty-icon', textContent: '💾' }),
-            el('p', { className: 'empty-title', textContent: '二进制文件不支持文本预览' }),
-            el('p', { className: 'empty-desc', textContent: '请点击右上角「下载」保存到本地使用' }),
+            el('p', { className: 'empty-title', textContent: t('preview.binaryTitle') }),
+            el('p', { className: 'empty-desc', textContent: t('preview.binaryDesc') }),
           ));
           return;
         }
         if (data.truncated) {
-          body.appendChild(el('div', { className: 'preview-note', textContent: '文件较大，仅展示前 512 KB 内容；完整内容请点击下载' }));
+          if (state.previewState) state.previewState.truncated = true;
+          body.appendChild(el('div', { className: 'preview-note', textContent: t('preview.truncated') }));
         }
         state.previewCopyText = data.content || '';
         $('preview-copy-btn').classList.remove('hidden');
@@ -1285,6 +1607,7 @@
       body.innerHTML = '';
     }
     state.previewCopyText = '';
+    state.previewState = null;
   }
 
   function renderTransfers() {
@@ -1299,48 +1622,50 @@
       return;
     }
     panel.classList.remove('hidden');
-    const activeCount = state.transfers.filter((t) => t.status === 'uploading').length;
-    $('transfer-summary').textContent = activeCount > 0 ? `正在传输 (${activeCount})` : `传输完成 (${state.transfers.length})`;
+    const activeCount = state.transfers.filter((item) => item.status === 'uploading').length;
+    $('transfer-summary').textContent = activeCount > 0
+      ? t('transfer.active', { count: activeCount })
+      : t('transfer.completed', { count: state.transfers.length });
     const list = $('transfer-list');
     list.classList.toggle('hidden', state.transferCollapsed);
     $('transfer-toggle').textContent = state.transferCollapsed ? '+' : '−';
     list.innerHTML = '';
 
-    for (const t of state.transfers) {
-      const pct = t.totalBytes > 0 ? Math.min(100, Math.round((t.loadedBytes / t.totalBytes) * 100)) : (t.status === 'done' ? 100 : 0);
+    for (const itemTask of state.transfers) {
+      const pct = itemTask.totalBytes > 0 ? Math.min(100, Math.round((itemTask.loadedBytes / itemTask.totalBytes) * 100)) : (itemTask.status === 'done' ? 100 : 0);
       let statText = '';
-      if (t.status === 'uploading') {
-        const prefix = t.totalFiles > 1 ? `${t.doneFiles}/${t.totalFiles} · ` : '';
-        const spd = t.speed > 0 ? ` · ${formatBytes(t.speed)}/s` : '';
+      if (itemTask.status === 'uploading') {
+        const prefix = itemTask.totalFiles > 1 ? `${itemTask.doneFiles}/${itemTask.totalFiles} · ` : '';
+        const spd = itemTask.speed > 0 ? ` · ${formatBytes(itemTask.speed)}/s` : '';
         statText = `${prefix}${pct}%${spd}`;
-      } else if (t.status === 'done') {
-        statText = '已完成';
-      } else if (t.status === 'canceled') {
-        statText = '已取消';
+      } else if (itemTask.status === 'done') {
+        statText = t('transfer.done');
+      } else if (itemTask.status === 'canceled') {
+        statText = t('transfer.canceled');
       } else {
-        statText = t.error || '失败';
+        statText = itemTask.error || t('transfer.failed');
       }
 
-      const rightCtrl = t.status === 'uploading'
+      const rightCtrl = itemTask.status === 'uploading'
         ? el('button', {
             className: 'btn btn-xs btn-ghost',
-            textContent: '取消',
-            onClick: () => cancelTransfer(t),
+            textContent: t('common.cancel'),
+            onClick: () => cancelTransfer(itemTask),
           })
         : el('span', { className: 'transfer-stats', textContent: statText });
 
       const item = el('div', { className: 'transfer-item' },
         el('div', { className: 'transfer-row' },
-          el('span', { className: 'transfer-name', textContent: t.name, title: t.name }),
+          el('span', { className: 'transfer-name', textContent: itemTask.name, title: itemTask.name }),
           rightCtrl,
         ),
         el('div', { className: 'progress-track' },
           el('div', {
-            className: `progress-fill ${t.status === 'done' ? 'done' : ''} ${t.status === 'error' || t.status === 'canceled' ? 'error' : ''}`,
+            className: `progress-fill ${itemTask.status === 'done' ? 'done' : ''} ${itemTask.status === 'error' || itemTask.status === 'canceled' ? 'error' : ''}`,
             style: `width:${pct}%`,
           }),
         ),
-        t.status === 'uploading' ? el('div', { className: 'transfer-stats', textContent: statText }) : null,
+        itemTask.status === 'uploading' ? el('div', { className: 'transfer-stats', textContent: statText }) : null,
       );
       list.appendChild(item);
     }
@@ -1371,24 +1696,27 @@
           resolve(JSON.parse(xhr.responseText || '{}'));
         } else if (xhr.status === 401) {
           showAuthScreen();
-          reject(new Error('需要口令认证'));
+          reject(new Error(t('error.authRequired')));
         } else {
           let parsed = null;
           try { parsed = JSON.parse(xhr.responseText); } catch {}
           if (isHostPausedError(xhr.status, parsed) && !(state.info && state.info.hostMode)) {
-            showPausedScreen(parsed.error);
+            showPausedScreen(parsed && parsed.error);
           }
-          const msg = (parsed && parsed.error) ? parsed.error : `HTTP ${xhr.status}`;
-          reject(new Error(msg));
+          const code = (parsed && parsed.code) || '';
+          const fallback = (parsed && parsed.error) ? parsed.error : t('error.httpStatus', { status: xhr.status });
+          const err = new Error(localizeServerError(code, fallback, xhr.status));
+          if (code) err.code = code;
+          reject(err);
         }
       };
       xhr.onerror = () => {
         task.xhrs.delete(xhr);
-        reject(new Error('网络中断'));
+        reject(new Error(t('error.networkInterrupted')));
       };
       xhr.onabort = () => {
         task.xhrs.delete(xhr);
-        reject(new Error('已取消'));
+        reject(new Error(t('transfer.canceled')));
       };
       xhr.send(file);
     });
@@ -1417,7 +1745,7 @@
   async function uploadSingleFiles(fileList, target) {
     if (state.info && state.info.readOnly) return;
     if (target === 'dir' && isDirInteractionBlocked()) {
-      toast('宿主机已暂停共享目录', 'error');
+      toast(t('error.dirPaused'), 'error');
       return;
     }
     const files = Array.from(fileList || []);
@@ -1446,7 +1774,7 @@
           task.status = 'error';
           task.error = err.message;
           renderTransfers();
-          toast(`${file.name} 上传失败: ${err.message}`, 'error');
+          toast(t('toast.fileUploadFailed', { name: file.name, error: err.message }), 'error');
         }
       }
     }
@@ -1456,11 +1784,11 @@
     // items: Array<{ relPath: string, file: File }> (relPath relative to folderName root)
     if (state.info && state.info.readOnly) return;
     if (target === 'dir' && isDirInteractionBlocked()) {
-      toast('宿主机已暂停共享目录', 'error');
+      toast(t('error.dirPaused'), 'error');
       return;
     }
     if (!items.length) {
-      toast('文件夹为空', 'error');
+      toast(t('toast.folderEmpty'), 'error');
       return;
     }
     const totalBytes = items.reduce((sum, it) => sum + (it.file.size || 0), 0);
@@ -1515,13 +1843,13 @@
       task.loadedBytes = task.totalBytes;
       task.status = 'done';
       renderTransfers();
-      toast(`文件夹「${initRes.folderName}」上传完成`, 'success');
+      toast(t('toast.folderUploadDone', { name: initRes.folderName }), 'success');
     } catch (err) {
       if (task.status !== 'canceled') {
         task.status = 'error';
         task.error = err.message;
         renderTransfers();
-        toast(`文件夹上传失败: ${err.message}`, 'error');
+        toast(t('toast.folderUploadFailed', { error: err.message }), 'error');
       }
     }
   }
@@ -1533,7 +1861,7 @@
     for (const file of files) {
       const rp = (file.webkitRelativePath || file.name).replace(/\\/g, '/');
       const slashIdx = rp.indexOf('/');
-      const rootName = slashIdx > 0 ? rp.slice(0, slashIdx) : 'folder';
+      const rootName = slashIdx > 0 ? rp.slice(0, slashIdx) : t('files.defaultFolderName');
       const innerPath = slashIdx > 0 ? rp.slice(slashIdx + 1) : file.name;
       if (!groups.has(rootName)) groups.set(rootName, []);
       groups.get(rootName).push({ relPath: innerPath, file });
@@ -1607,24 +1935,29 @@
   }
 
   // ---- QR Modal ----
-  function openQRModal() {
-    const urls = (state.info && state.info.urls) ? state.info.urls : [{ url: window.location.origin, interface: 'current', virtual: false, primary: true }];
+  function openQRModal(preserveSelection = false) {
+    const urls = (state.info && state.info.urls) ? state.info.urls : [{ url: window.location.origin, interface: t('qr.ifaceCurrent'), virtual: false, primary: true }];
     const sel = $('qr-url-select');
+    const prevVal = preserveSelection ? sel.value : '';
     sel.innerHTML = '';
     for (const u of urls) {
-      const label = `${u.url} (${u.interface}${u.virtual ? ' · 虚拟网卡' : ''}${u.primary ? ' · 推荐' : ''})`;
+      const iface = u.interface === 'current' ? t('qr.ifaceCurrent') : (u.interface === 'local' ? t('qr.ifaceLocal') : u.interface);
+      const label = `${u.url} (${iface}${u.virtual ? ` · ${t('qr.tagVirtual')}` : ''}${u.primary ? ` · ${t('qr.tagPrimary')}` : ''})`;
       sel.appendChild(el('option', { value: u.url, textContent: label }));
+    }
+    if (prevVal && urls.some((u) => u.url === prevVal)) {
+      sel.value = prevVal;
     }
     const updateQR = () => {
       const url = sel.value || window.location.origin;
       $('qr-url-input').value = url;
       const pinFlag = (state.info && state.info.authRequired) ? ' -H "X-LanBeam-Pin: <PIN>"' : '';
       $('curl-upload-cmd').textContent = `curl${pinFlag} -F "file=@app.exe" ${url}/api/upload`;
-      $('curl-msg-cmd').textContent = `curl${pinFlag} -d "你好" ${url}/api/messages`;
+      $('curl-msg-cmd').textContent = `curl${pinFlag} -d "${t('qr.curlHello')}" ${url}/api/messages`;
       fetch(`/api/qr?url=${encodeURIComponent(url)}`)
         .then((r) => r.text())
         .then((svg) => { $('qr-svg-wrap').innerHTML = svg; })
-        .catch(() => { $('qr-svg-wrap').textContent = '二维码加载失败'; });
+        .catch(() => { $('qr-svg-wrap').textContent = t('qr.loadFailed'); });
     };
     sel.onchange = updateQR;
     updateQR();
@@ -1634,14 +1967,15 @@
     const fw = state.info && state.info.firewall;
     if (fw && fw.blocked) {
       fwAlert.classList.remove('hidden');
-      fwAlert.appendChild(el('div', { className: 'fw-alert-title', textContent: '⚠ 检测到本机防火墙可能拦截局域网访问' }));
-      if (fw.reason) fwAlert.appendChild(el('div', { textContent: fw.reason }));
+      fwAlert.appendChild(el('div', { className: 'fw-alert-title', textContent: t('qr.fwAlertTitle') }));
+      const reasonText = formatFirewallReason(fw);
+      if (reasonText) fwAlert.appendChild(el('div', { textContent: reasonText }));
       const fixCmd = (fw.fixCommands && fw.fixCommands[0]) ? fw.fixCommands[0] : 'lanbeam --allow-firewall';
       fwAlert.appendChild(el('div', { className: 'curl-cmd-row' },
         el('code', { textContent: fixCmd }),
         el('button', {
           className: 'btn btn-xs btn-secondary',
-          textContent: '复制',
+          textContent: t('common.copy'),
           onClick: () => copyText(fixCmd),
         }),
       ));
@@ -1660,7 +1994,7 @@
     ws.classList.toggle('qr-collapsed', isHost && state.hostQrCollapsed);
     $('host-bar').classList.toggle('hidden', !isHost);
     $('host-qr-panel').classList.toggle('hidden', !isHost || state.hostQrCollapsed);
-    $('host-qr-toggle-btn').textContent = state.hostQrCollapsed ? '显示二维码' : '收起二维码';
+    $('host-qr-toggle-btn').textContent = state.hostQrCollapsed ? t('host.showQR') : t('host.hideQR');
   }
 
   function renderHostStatus(st) {
@@ -1676,6 +2010,11 @@
       state.info.firewall = st.firewall || {};
       state.info.paused = !!st.paused;
       state.info.dirPaused = !!st.dirPaused;
+      if (st.language) state.info.language = st.language;
+      if (st.title) {
+        state.info.title = st.title;
+        state.info.customTitle = !I18n.isDefaultTitle(st.title);
+      }
       applyModeUI(state.info);
     }
 
@@ -1683,12 +2022,14 @@
     const pill = $('host-state-pill');
     pill.classList.toggle('paused', !!st.paused);
     pill.classList.toggle('dir-paused', !st.paused && !!st.dirPaused);
-    $('host-state-text').textContent = st.paused ? '服务已暂停' : (st.dirPaused ? '仅实时收发' : '共享中');
+    $('host-state-text').textContent = st.paused
+      ? t('host.state.paused')
+      : (st.dirPaused ? t('host.state.streamOnly') : t('host.state.sharing'));
     const dirPauseBtn = $('host-dir-pause-btn');
-    dirPauseBtn.textContent = st.dirPaused ? '恢复目录' : '暂停目录';
+    dirPauseBtn.textContent = st.dirPaused ? t('host.dirResume') : t('host.dirPause');
     dirPauseBtn.className = `btn btn-xs ${st.dirPaused ? 'btn-primary' : 'btn-secondary'}`;
     const pauseBtn = $('host-pause-btn');
-    pauseBtn.textContent = st.paused ? '恢复全部' : '暂停全部';
+    pauseBtn.textContent = st.paused ? t('host.resumeAll') : t('host.pauseAll');
     pauseBtn.className = `btn btn-xs ${st.paused ? 'btn-primary' : 'btn-secondary'}`;
 
     const dirNode = $('host-root-dir');
@@ -1702,7 +2043,7 @@
     const fwNote = $('host-qr-fw-note');
     if (fwBlocked) {
       fwNote.classList.remove('hidden');
-      fwNote.textContent = st.firewall.reason || '检测到防火墙可能拦截局域网访问，请点击上方「一键放行」。';
+      fwNote.textContent = formatFirewallReason(st.firewall) || t('fw.reason.generic');
     } else {
       fwNote.classList.add('hidden');
       fwNote.textContent = '';
@@ -1712,7 +2053,7 @@
     if (st.pin) {
       pinBox.classList.remove('hidden');
       $('host-pin-value').textContent = state.hostPinVisible ? st.pin : '••••';
-      $('host-pin-toggle-btn').textContent = state.hostPinVisible ? '隐藏' : '显示';
+      $('host-pin-toggle-btn').textContent = state.hostPinVisible ? t('common.hide') : t('common.show');
     } else {
       pinBox.classList.add('hidden');
     }
@@ -1722,7 +2063,8 @@
     const prevVal = sel.value;
     sel.innerHTML = '';
     for (const u of urls) {
-      const label = `${u.url} (${u.interface}${u.virtual ? ' · 虚拟' : ''}${u.primary ? ' · 推荐' : ''})`;
+      const iface = u.interface === 'local' ? t('qr.ifaceLocal') : (u.interface === 'current' ? t('qr.ifaceCurrent') : u.interface);
+      const label = `${u.url} (${iface}${u.virtual ? ` · ${t('qr.tagVirtualShort')}` : ''}${u.primary ? ` · ${t('qr.tagPrimary')}` : ''})`;
       sel.appendChild(el('option', { value: u.url, textContent: label }));
     }
     if (prevVal && urls.some((u) => u.url === prevVal)) {
@@ -1747,7 +2089,7 @@
       })
       .catch(() => {
         state.lastHostQRUrl = '';
-        wrap.textContent = '二维码加载失败';
+        wrap.textContent = t('qr.loadFailed');
       });
   }
 
@@ -1756,7 +2098,7 @@
       const st = await apiFetch('/api/host/status');
       renderHostStatus(st);
     } catch (err) {
-      toast('读取宿主机状态失败: ' + err.message, 'error');
+      toast(t('toast.hostStatusFailed', { error: err.message }), 'error');
     }
   }
 
@@ -1765,7 +2107,7 @@
     const btn = $('hs-pin-toggle-btn');
     if (input) input.type = visible ? 'text' : 'password';
     if (btn) {
-      btn.textContent = visible ? '隐藏' : '显示';
+      btn.textContent = visible ? t('common.hide') : t('common.show');
       btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
     }
   }
@@ -1773,6 +2115,8 @@
   function openHostSettingsModal() {
     const st = state.hostStatus;
     if (!st) return;
+    const cfgLang = $('cfg-language');
+    if (cfgLang) cfgLang.value = I18n.normalizeLang(st.language) || I18n.getLang();
     $('hs-port').value = String(st.port || 7010);
     $('hs-inbox').value = st.inboxDir || '';
     $('hs-pin').value = st.pin || '';
@@ -1797,9 +2141,9 @@
 
   function accessActionMeta(action) {
     switch (action) {
-      case 'download': return { label: '下载', verb: '下载了', cls: 'download', icon: '⬇' };
-      case 'zip': return { label: '打包', verb: '打包下载了', cls: 'zip', icon: '📦' };
-      default: return { label: '预览', verb: '预览了', cls: 'preview', icon: '👁' };
+      case 'download': return { label: t('access.actionDownload'), toastKey: 'access.toastDownload', cls: 'download', icon: '⬇' };
+      case 'zip': return { label: t('access.actionZip'), toastKey: 'access.toastZip', cls: 'zip', icon: '📦' };
+      default: return { label: t('access.actionPreview'), toastKey: 'access.toastPreview', cls: 'preview', icon: '👁' };
     }
   }
 
@@ -1815,15 +2159,15 @@
       return true;
     });
     summary.textContent = filter === 'all'
-      ? `共 ${state.accessLogs.length} 条记录`
-      : `当前筛选 ${filtered.length} / ${state.accessLogs.length} 条`;
+      ? t('access.summaryAll', { total: state.accessLogs.length })
+      : t('access.summaryFiltered', { shown: filtered.length, total: state.accessLogs.length });
 
     list.innerHTML = '';
     if (filtered.length === 0) {
       list.appendChild(el('div', { className: 'empty-state' },
         el('div', { className: 'empty-icon', textContent: '👀' }),
-        el('p', { className: 'empty-title', textContent: state.accessLogs.length === 0 ? '暂无远端访问记录' : '当前筛选下无记录' }),
-        el('p', { className: 'empty-desc', textContent: '远端设备预览、下载或打包下载共享目录文件时，这里会实时记录' }),
+        el('p', { className: 'empty-title', textContent: state.accessLogs.length === 0 ? t('access.emptyTitle') : t('access.emptyFilteredTitle') }),
+        el('p', { className: 'empty-desc', textContent: t('access.emptyDesc') }),
       ));
       return;
     }
@@ -1833,12 +2177,12 @@
       const meta = accessActionMeta(item.action);
       const peerText = item.peerName
         ? (item.peerIP ? `${item.peerName} (${item.peerIP})` : item.peerName)
-        : (item.peerIP || '未知设备');
+        : (item.peerIP || t('device.unknown'));
       const pathText = item.paths && item.paths.length > 1
-        ? `包含：${item.paths.join('、')}`
+        ? t('access.includesPaths', { paths: item.paths.join(t('access.pathSeparator')) })
         : (item.path || '');
       const main = el('div', { className: 'access-main' },
-        el('div', { className: 'access-name', textContent: item.name || item.path || '共享根目录', title: item.name || item.path || '' }),
+        el('div', { className: 'access-name', textContent: item.name || item.path || t('access.sharedRoot'), title: item.name || item.path || '' }),
       );
       if (pathText && pathText !== item.name) {
         main.appendChild(el('div', { className: 'access-path', textContent: pathText, title: pathText }));
@@ -1866,7 +2210,7 @@
       state.accessStats = (data && data.stats) ? data.stats : {};
       renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
       if (!$('host-access-modal').classList.contains('hidden')) {
-        renderHostAccessModal();
+        renderAccessLogs();
       }
     } catch {
       // Non-fatal: keep UI responsive if host endpoint is temporarily unavailable
@@ -1874,6 +2218,7 @@
   }
 
   function openAboutModal() {
+    applyDisplayTitle();
     const verEl = $('about-version');
     if (verEl) {
       const ver = (state.info && state.info.version) ? `v${state.info.version}` : 'v1.1.0';
@@ -1886,7 +2231,7 @@
     state.unreadAccessCount = 0;
     updateAccessBadge();
     $('host-access-modal').classList.remove('hidden');
-    renderHostAccessModal();
+    renderAccessLogs();
     await loadHostAccessLogs();
   }
 
@@ -1907,6 +2252,21 @@
 
   // ---- Event Wiring ----
   function bindEvents() {
+    // Language switcher triggers & options (Topbar + Auth + Paused)
+    document.querySelectorAll('[data-lang-trigger="1"]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleLangPopover(btn);
+      });
+    });
+    document.querySelectorAll('.lang-option[data-lang-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chosen = btn.getAttribute('data-lang-choice');
+        closeLangPopover();
+        if (chosen) setLanguage(chosen, { syncHost: true });
+      });
+    });
+
     // Auth
     $('auth-form').addEventListener('submit', async (ev) => {
       ev.preventDefault();
@@ -1928,7 +2288,10 @@
           }
         }
         if (!res.ok) {
-          errNode.textContent = '口令错误，请重试';
+          let data = null;
+          try { data = await res.json(); } catch {}
+          const code = (data && data.code) || 'INVALID_PIN';
+          errNode.textContent = localizeServerError(code, data && data.error, res.status);
           errNode.classList.remove('hidden');
           return;
         }
@@ -1945,24 +2308,30 @@
       showAuthScreen();
     });
 
-    // Peers popover
+    // Peers popover & global outside click dismissal
     $('peers-btn').addEventListener('click', (ev) => {
       ev.stopPropagation();
+      closeLangPopover();
       $('peers-popover').classList.toggle('hidden');
     });
     document.addEventListener('click', (ev) => {
       if (!$('peers-popover').contains(ev.target)) {
         $('peers-popover').classList.add('hidden');
       }
+      const langPop = $('lang-popover');
+      if (langPop && !langPop.contains(ev.target)) {
+        closeLangPopover();
+      }
     });
+    window.addEventListener('resize', closeLangPopover);
 
     // Device rename
     $('device-btn').addEventListener('click', async () => {
       const next = await openDialog({
-        title: '设置设备昵称',
-        message: '该昵称将同步展示给局域网内的其他终端',
+        title: t('device.renameTitle'),
+        message: t('device.renameMessage'),
         inputDefault: state.deviceName,
-        placeholder: '例如：张三的电脑',
+        placeholder: t('device.renamePlaceholder'),
       });
       if (!next || !next.trim()) return;
       state.deviceName = next.trim().slice(0, 64);
@@ -1978,7 +2347,7 @@
     });
 
     // QR Modal
-    $('qr-btn').addEventListener('click', openQRModal);
+    $('qr-btn').addEventListener('click', () => openQRModal(false));
     $('btn-copy-url').addEventListener('click', () => copyText($('qr-url-input').value));
     $('btn-copy-curl-upload').addEventListener('click', () => copyText($('curl-upload-cmd').textContent));
     $('btn-copy-curl-msg').addEventListener('click', () => copyText($('curl-msg-cmd').textContent));
@@ -1999,7 +2368,7 @@
       try {
         const res = await apiFetch('/api/host/refresh-network', { method: 'POST' });
         renderHostStatus(res.status);
-        toast('已刷新局域网地址与防火墙状态', 'success');
+        toast(t('toast.networkRefreshed'), 'success');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2016,18 +2385,18 @@
           if (res.canceled || !res.status) return;
           renderHostStatus(res.status);
           await reloadAfterHostConfig(prevRoot);
-          toast('已切换共享目录', 'success');
+          toast(t('toast.dirSwitched'), 'success');
         } catch (err) {
           toast(err.message, 'error');
         }
         return;
       }
       const nextDir = await openDialog({
-        title: '更换共享目录',
-        message: '请输入宿主机上的本地文件夹绝对路径：',
+        title: t('host.pickDirDialogTitle'),
+        message: t('host.pickDirDialogMessage'),
         inputDefault: prevRoot,
-        placeholder: '例如：D:\\Share',
-        confirmText: '切换',
+        placeholder: t('host.pickDirDialogPlaceholder'),
+        confirmText: t('host.pickDirDialogConfirm'),
       });
       if (!nextDir || !nextDir.trim()) return;
       try {
@@ -2038,7 +2407,7 @@
         });
         renderHostStatus(res.status);
         await reloadAfterHostConfig(prevRoot);
-        toast('已切换共享目录', 'success');
+        toast(t('toast.dirSwitched'), 'success');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2053,7 +2422,7 @@
     $('host-browser-btn').addEventListener('click', async () => {
       try {
         await apiFetch('/api/host/open-browser', { method: 'POST' });
-        toast('已在默认浏览器中打开', 'success');
+        toast(t('toast.openedInBrowser'), 'success');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2068,7 +2437,7 @@
         });
         renderHostStatus(res.status);
         renderMessages(false);
-        toast(nextPaused ? '已暂停共享目录（实时收发流不受影响）' : '已恢复共享目录', 'success');
+        toast(nextPaused ? t('toast.hostDirPaused') : t('toast.hostDirResumed'), 'success');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2085,7 +2454,7 @@
           body: JSON.stringify({ paused: nextPaused }),
         });
         renderHostStatus(res.status);
-        toast(nextPaused ? '已暂停全部局域网访问' : '已恢复局域网共享', 'success');
+        toast(nextPaused ? t('toast.hostAllPaused') : t('toast.hostAllResumed'), 'success');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2097,9 +2466,9 @@
         const res = await apiFetch('/api/host/firewall/allow', { method: 'POST' });
         renderHostStatus(res.status);
         if (res.status && res.status.firewall && !res.status.firewall.blocked) {
-          toast('防火墙放行成功，手机现在可直接访问', 'success');
+          toast(t('toast.fwAllowed'), 'success');
         } else {
-          toast('规则已更新，若仍拦截请检查安全软件', 'error');
+          toast(t('toast.fwStillBlocked'), 'error');
         }
       } catch (err) {
         toast(err.message, 'error');
@@ -2133,9 +2502,9 @@
         state.accessStats = {};
         state.unreadAccessCount = 0;
         updateAccessBadge();
-        renderHostAccessModal();
+        renderAccessLogs();
         renderFiles(state.lastDirTotals.dirs, state.lastDirTotals.files);
-        toast('已清空文件访问记录', 'success');
+        toast(t('toast.accessCleared'), 'success');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2149,7 +2518,7 @@
           other.classList.toggle('btn-primary', active);
           other.classList.toggle('btn-ghost', !active);
         });
-        renderHostAccessModal();
+        renderAccessLogs();
       });
     });
     $('host-settings-btn').addEventListener('click', openHostSettingsModal);
@@ -2164,27 +2533,54 @@
     });
     $('host-settings-form').addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const prevRoot = state.hostStatus ? state.hostStatus.rootDir : '';
+      const st = state.hostStatus;
+      const prevRoot = st ? st.rootDir : '';
       const portNum = parseInt($('hs-port').value, 10);
       if (Number.isNaN(portNum) || portNum < 0 || portNum > 65535) {
-        toast('端口范围须为 0~65535', 'error');
+        toast(t('toast.invalidPort'), 'error');
         return;
       }
       const trayIdleAutoPause = $('hs-tray-idle-auto-pause').checked;
       const trayIdleMinutes = parseInt($('hs-tray-idle-minutes').value, 10);
       if (Number.isNaN(trayIdleMinutes) || trayIdleMinutes < 1 || trayIdleMinutes > 1440) {
-        toast('空闲暂停时长须为 1~1440 分钟', 'error');
+        toast(t('toast.invalidIdleMinutes'), 'error');
         return;
       }
+      const inboxDir = $('hs-inbox').value.trim();
+      const pin = $('hs-pin').value;
+      const readOnly = $('hs-readonly').checked;
+      const allowDelete = $('hs-allow-delete').checked;
+      const persist = $('hs-persist').checked;
+      const nextLang = I18n.normalizeLang($('cfg-language') ? $('cfg-language').value : '') || I18n.getLang();
+
+      const onlyLanguageChanged = !!st &&
+        portNum === (st.port || 7010) &&
+        inboxDir === (st.inboxDir || '') &&
+        pin === (st.pin || '') &&
+        readOnly === !!st.readOnly &&
+        allowDelete === !!st.allowDelete &&
+        persist === !!st.persist &&
+        trayIdleAutoPause === (st.trayIdleAutoPause !== false) &&
+        trayIdleMinutes === (st.trayIdleMinutes || 10);
+
+      if (onlyLanguageChanged) {
+        setHostSettingsPinVisible(false);
+        $('host-settings-modal').classList.add('hidden');
+        await setLanguage(nextLang, { syncHost: true });
+        toast(t('toast.settingsSaved'), 'success');
+        return;
+      }
+
       const patch = {
         port: portNum,
-        inboxDir: $('hs-inbox').value.trim(),
-        pin: $('hs-pin').value,
-        readOnly: $('hs-readonly').checked,
-        allowDelete: $('hs-allow-delete').checked,
-        persist: $('hs-persist').checked,
+        inboxDir,
+        pin,
+        readOnly,
+        allowDelete,
+        persist,
         trayIdleAutoPause,
         trayIdleMinutes,
+        language: nextLang,
       };
       try {
         const res = await apiFetch('/api/host/config', {
@@ -2195,13 +2591,16 @@
         setHostSettingsPinVisible(false);
         $('host-settings-modal').classList.add('hidden');
         if (res.portChanged && res.bootstrapUrl) {
-          toast(`已切换至新端口 ${res.status.port}，正在跳转...`, 'success');
+          toast(t('toast.portSwitched', { port: res.status.port }), 'success');
           setTimeout(() => { window.location.href = res.bootstrapUrl; }, 200);
           return;
         }
+        if (res.status && res.status.language) {
+          await setLanguage(res.status.language, { syncHost: false });
+        }
         renderHostStatus(res.status);
         await reloadAfterHostConfig(prevRoot);
-        toast('设置已保存并立即生效', 'success');
+        toast(t('toast.settingsSaved'), 'success');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2250,9 +2649,9 @@
 
     $('clear-stream-btn').addEventListener('click', async () => {
       const ok = await openDialog({
-        title: '清空消息流记录',
-        message: '仅清空实时流中的消息卡片，已落盘到磁盘的文件不会被删除。是否继续？',
-        confirmText: '清空记录',
+        title: t('stream.clearDialogTitle'),
+        message: t('stream.clearDialogMessage'),
+        confirmText: t('stream.clearBtn'),
         danger: true,
       });
       if (!ok) return;
@@ -2386,11 +2785,11 @@
 
     $('btn-dir-mkdir').addEventListener('click', async () => {
       const name = await openDialog({
-        title: '新建文件夹',
-        message: state.currentPath ? `创建于：${state.currentPath}/` : '创建于共享根目录',
+        title: t('files.mkdirDialogTitle'),
+        message: state.currentPath ? t('files.mkdirInPath', { path: state.currentPath }) : t('files.mkdirInRoot'),
         inputDefault: '',
-        placeholder: '输入文件夹名称',
-        confirmText: '创建',
+        placeholder: t('files.mkdirPlaceholder'),
+        confirmText: t('files.mkdirConfirm'),
       });
       if (!name || !name.trim()) return;
       try {
@@ -2399,7 +2798,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: state.currentPath, name: name.trim() }),
         });
-        toast('文件夹已创建', 'success');
+        toast(t('toast.mkdirDone'), 'success');
         loadFiles(state.currentPath);
       } catch (err) {
         toast(err.message, 'error');
@@ -2412,7 +2811,7 @@
       renderTransfers();
     });
     $('transfer-clear-done').addEventListener('click', () => {
-      state.transfers = state.transfers.filter((t) => t.status === 'uploading');
+      state.transfers = state.transfers.filter((item) => item.status === 'uploading');
       renderTransfers();
     });
 
@@ -2452,6 +2851,11 @@
 
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        const langPop = $('lang-popover');
+        if (langPop && !langPop.classList.contains('hidden')) {
+          closeLangPopover();
+          return;
+        }
         if (!$('dialog-modal').classList.contains('hidden')) closeDialog(null);
         else if (!$('preview-modal').classList.contains('hidden')) {
           $('preview-modal').classList.add('hidden');
@@ -2472,6 +2876,13 @@
 
   // ---- Init ----
   initTheme();
+  I18n.setLang(I18n.resolveInitialLang({ hostMode: false }), { persist: false });
+  I18n.applyDOM();
+  applyDisplayTitle();
+  updateLangControls();
+  renderPeers(state.peers);
+  updateBatchBar();
+  renderAccessLogs();
   state.deviceName = detectDeviceName();
   $('device-name-label').textContent = state.deviceName;
   bindEvents();

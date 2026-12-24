@@ -15,8 +15,16 @@
     '访问令牌', '通行码', '安全码', '授权码', '鉴权码',
     '密码', '口令', '密钥', '秘钥', '私钥', '令牌', 'pin码',
   ];
+  const JA_SENSITIVE_SUFFIXES = [
+    'アクセストークン', 'リフレッシュトークン', 'シークレットキー',
+    'パスワード', 'パスコード', 'パスフレーズ', 'シークレット',
+    'トークン', 'アクセスキー', 'apiキー', 'pinコード', 'pin番号',
+    '暗証番号', '認証コード', '秘密鍵', '暗号鍵', '合言葉',
+  ];
   const CN_META_SUFFIX_RE = /(?:长度|规则|提示|错误|框|策略|强度|开关)$/;
   const CN_META_PREFIX_RE = /^(?:修改|忘记|设置|重置|输入|确认)/;
+  const JA_META_SUFFIX_RE = /(?:の長さ|ルール|ポリシー|強度|変更|忘れ|設定|リセット|入力|確認|画面|欄)$/;
+  const JA_META_PREFIX_RE = /^(?:変更|設定|入力|確認)/;
 
   const EN_SINGLE_KEYS = new Set([
     'password', 'passwd', 'pwd', 'passcode', 'passphrase',
@@ -35,7 +43,7 @@
   ]);
 
   const PLACEHOLDER_WORDS = new Set([
-    '', 'null', 'undefined', 'true', 'false', '无', '空', '未设置', 'none', 'nil',
+    '', 'null', 'undefined', 'true', 'false', '无', '空', '未设置', 'なし', '未設定', 'none', 'nil',
   ]);
 
   const SECRET_PREFIX_SOURCES = [
@@ -85,13 +93,23 @@
     const spaceCount = (key.match(/ /g) || []).length;
     if (spaceCount > 4) return false;
 
-    // Chinese key check
-    if (/[\u4e00-\u9fa5]/.test(key)) {
-      const lower = key.toLowerCase().replace(/\s+/g, '');
-      if (CN_META_SUFFIX_RE.test(lower) || CN_META_PREFIX_RE.test(lower)) {
+    // Chinese / Japanese key check
+    if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(key)) {
+      const lower = key.toLowerCase().replace(/[\s\u3000]+/g, '');
+      if (
+        CN_META_SUFFIX_RE.test(lower) ||
+        CN_META_PREFIX_RE.test(lower) ||
+        JA_META_SUFFIX_RE.test(lower) ||
+        JA_META_PREFIX_RE.test(lower)
+      ) {
         return false;
       }
       for (const suffix of CN_SENSITIVE_SUFFIXES) {
+        if (lower.endsWith(suffix)) {
+          return true;
+        }
+      }
+      for (const suffix of JA_SENSITIVE_SUFFIXES) {
         if (lower.endsWith(suffix)) {
           return true;
         }
@@ -204,7 +222,7 @@
     }
 
     // 6b: General key[:：=]value
-    const kvRe = /(^|[\s,，;；({\[])((?:export[ \t]+)?(?:[\u4e00-\u9fa5A-Za-z0-9_.-]{1,40}))([ \t]*[:：=][ \t]*)/g;
+    const kvRe = /(^|[\s\u3000,，、;；({\[「『])((?:export[ \t]+)?(?:[\u3040-\u30ff\u4e00-\u9fffA-Za-z0-9_.-]{1,40}))([ \t]*[:：=][ \t]*)/g;
     while ((m = kvRe.exec(line)) !== null) {
       const lead = m[1];
       const rawKey = m[2];
@@ -251,7 +269,7 @@
 
       // Unquoted value: stop at delimiter, inline comment, or next `key[:：=]` pair.
       let stop = rest.length;
-      const delimRe = /[,，;；)}\]]|[ \t]+#|[ \t]+[^\s:：=]+[:：=]/;
+      const delimRe = /[,，、;；。)}\]」』]|[ \t]+#|[ \t]+[^\s:：=]+[:：=]/;
       const dm = delimRe.exec(rest);
       if (dm) {
         stop = dm.index;
@@ -273,6 +291,23 @@
     // 6c: Chinese without colon, e.g. `WiFi密码是 MyWifi8888`, `口令为 8899`, `密码 123456`
     const cnNoColonRe = /(^|[\s,，;；])((?:[\u4e00-\u9fa5A-Za-z0-9_-]{0,16})(?:密码|口令|密钥|秘钥|私钥))(?:[ \t]*(?:是|为)[ \t]*|[ \t]+)([^\s,，;；。！？"'`()（）]{3,})/g;
     while ((m = cnNoColonRe.exec(line)) !== null) {
+      const val = m[3];
+      if (!/[A-Za-z0-9!@#$%^&*_+=~.?/-]/.test(val)) continue;
+      if (isPlaceholderValue(val)) continue;
+      if (/^[:：=]/.test(val)) continue;
+      if (!isSensitiveKeyName(m[2])) continue;
+      const valStartInMatch = m[0].length - val.length;
+      const start = offset + m.index + valStartInMatch;
+      const end = start + val.length;
+      if (!isRangeCovered(spans, start, end)) {
+        spans.push({ start, end, reason: 'kv-secret' });
+        lineSpans.push({ start, end, reason: 'kv-secret' });
+      }
+    }
+
+    // 6d: Japanese without colon, e.g. `WiFiパスワードは MyWifi8888`, `暗証番号は 8899`, `パスワード 123456`
+    const jaNoColonRe = /(^|[\s\u3000,，、;；])((?:[\u3040-\u30ff\u4e00-\u9fffA-Za-z0-9_-]{0,16})(?:アクセストークン|リフレッシュトークン|シークレットキー|パスワード|パスコード|パスフレーズ|暗証番号|シークレット|トークン|アクセスキー|認証コード|秘密鍵|暗号鍵|合言葉|APIキー|apiキー|PINコード|pinコード|PIN番号|pin番号))(?:[ \t]*は[ \t]*|[ \t]+)([^\s\u3000,，、;；。！？"'`()（）「」]{3,})/g;
+    while ((m = jaNoColonRe.exec(line)) !== null) {
       const val = m[3];
       if (!/[A-Za-z0-9!@#$%^&*_+=~.?/-]/.test(val)) continue;
       if (isPlaceholderValue(val)) continue;

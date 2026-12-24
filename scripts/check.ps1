@@ -18,6 +18,8 @@ if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
 Write-Host "==> [3/4] Frontend & boundary check" -ForegroundColor Cyan
 $node = Get-Command node -ErrorAction SilentlyContinue
 if ($node) {
+    & $node.Source --check "internal/share/web/i18n.js"
+    if ($LASTEXITCODE -ne 0) { throw "frontend i18n.js syntax check failed" }
     & $node.Source --check "internal/share/web/sensitive.js"
     if ($LASTEXITCODE -ne 0) { throw "frontend sensitive.js syntax check failed" }
     & $node.Source --check "internal/share/web/app.js"
