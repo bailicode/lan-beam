@@ -159,7 +159,7 @@ func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exeP
 		report.Reason = fmt.Sprintf("检测到当前程序 (%s) 存在显式入站阻止规则 %q（在 %s 配置下优先级高于允许规则）", exePath, blockRuleName, displayProfile(profile))
 		report.FixCommands = []string{
 			fmt.Sprintf(`netsh advfirewall firewall delete rule name="%s" program="%s"`, blockRuleName, exePath),
-			fmt.Sprintf(`netsh advfirewall firewall add rule name="LANBeam" dir=in action=allow program="%s" enable=yes profile=any`, exePath),
+			fmt.Sprintf(`netsh advfirewall firewall add rule name="LANBeam" dir=in action=allow program="%s" enable=yes profile=any remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`, exePath),
 		}
 		return report
 	}
@@ -173,9 +173,9 @@ func AnalyzeWindowsFirewallReader(profileOut string, rulesReader io.Reader, exeP
 		}
 		cmds := make([]string, 0, 2)
 		if exePath != "" {
-			cmds = append(cmds, fmt.Sprintf(`netsh advfirewall firewall add rule name="LANBeam" dir=in action=allow program="%s" enable=yes profile=any`, exePath))
+			cmds = append(cmds, fmt.Sprintf(`netsh advfirewall firewall add rule name="LANBeam" dir=in action=allow program="%s" enable=yes profile=any remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`, exePath))
 		}
-		cmds = append(cmds, fmt.Sprintf(`netsh advfirewall firewall add rule name="LANBeam TCP %d" dir=in action=allow protocol=TCP localport=%d enable=yes profile=any`, port, port))
+		cmds = append(cmds, fmt.Sprintf(`netsh advfirewall firewall add rule name="LANBeam TCP %d" dir=in action=allow protocol=TCP localport=%d enable=yes profile=any remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`, port, port))
 		report.FixCommands = cmds
 		return report
 	}
@@ -196,7 +196,7 @@ func BuildWindowsFirewallFixScript(exePath, blockRuleName string) string {
 		fmt.Fprintf(&b, "& netsh advfirewall firewall delete rule name=%s program=%s | Out-Null\n", psQuote(blockRuleName), qExe)
 	}
 	fmt.Fprintf(&b, "& netsh advfirewall firewall delete rule name='LANBeam' program=%s | Out-Null\n", qExe)
-	fmt.Fprintf(&b, "& netsh advfirewall firewall add rule name='LANBeam' dir=in action=allow program=%s enable=yes profile=any | Out-Null\n", qExe)
+	fmt.Fprintf(&b, "& netsh advfirewall firewall add rule name='LANBeam' dir=in action=allow program=%s enable=yes profile=any remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 | Out-Null\n", qExe)
 	b.WriteString("exit $LASTEXITCODE\n")
 	return b.String()
 }
@@ -218,10 +218,14 @@ func AnalyzeLinuxFirewall(ufwOut, firewalldState, firewalldPorts string, port in
 	if strings.Contains(ufwLower, "status: active") {
 		if !ufwAllowsTCPPort(ufwOut, port) {
 			return FirewallReport{
-				Blocked:     true,
-				Profile:     "ufw",
-				Reason:      fmt.Sprintf("Linux 防火墙 (ufw) 已启用，但未检测到 TCP 端口 %d 的入站放行规则", port),
-				FixCommands: []string{fmt.Sprintf("sudo ufw allow %d/tcp", port)},
+				Blocked: true,
+				Profile: "ufw",
+				Reason:  fmt.Sprintf("Linux 防火墙 (ufw) 已启用，但未检测到 TCP 端口 %d 的入站放行规则", port),
+				FixCommands: []string{
+					fmt.Sprintf("sudo ufw allow from 192.168.0.0/16 to any port %d proto tcp", port),
+					fmt.Sprintf("sudo ufw allow from 10.0.0.0/8 to any port %d proto tcp", port),
+					fmt.Sprintf("sudo ufw allow from 172.16.0.0/12 to any port %d proto tcp", port),
+				},
 			}
 		}
 		return FirewallReport{Blocked: false, Profile: "ufw"}

@@ -15,6 +15,11 @@ const (
 	// switches LanBeam into true portable mode, storing config and WebView2 cache under data/.
 	PortableMarkerFile = "LanBeam.portable"
 
+	// CurrentConfigVersion tracks persisted config schema migrations (v2 migrates legacy default port 7000 -> 7010).
+	CurrentConfigVersion = 2
+	// LegacyDefaultPort is the retired v1 default port migrated automatically to share.DefaultPort (7010).
+	LegacyDefaultPort = 7000
+
 	// DefaultWindowWidthDIP and DefaultWindowHeightDIP define the default desktop window size
 	// in device-independent pixels (96 DPI), ensuring all 3 panes (live stream, shared folder, QR)
 	// are visible on standard displays across Windows DPI scaling factors.
@@ -52,18 +57,21 @@ type Rect struct {
 
 // Preferences stores persisted desktop startup settings.
 type Preferences struct {
-	RootDir         string `json:"rootDir,omitempty"`
-	Port            int    `json:"port,omitempty"`
-	InboxDir        string `json:"inboxDir,omitempty"`
-	PIN             string `json:"pin,omitempty"`
-	ReadOnly        bool   `json:"readOnly,omitempty"`
-	DirPaused       bool   `json:"dirPaused,omitempty"`
-	AllowDelete     bool   `json:"allowDelete,omitempty"`
-	Persist         bool   `json:"persist,omitempty"`
-	Title           string `json:"title,omitempty"`
-	WindowWidth     int    `json:"windowWidth,omitempty"`
-	WindowHeight    int    `json:"windowHeight,omitempty"`
-	WindowMaximized bool   `json:"windowMaximized,omitempty"`
+	ConfigVersion             int    `json:"configVersion,omitempty"`
+	RootDir                   string `json:"rootDir,omitempty"`
+	Port                      int    `json:"port,omitempty"`
+	InboxDir                  string `json:"inboxDir,omitempty"`
+	PIN                       string `json:"pin,omitempty"`
+	ReadOnly                  bool   `json:"readOnly,omitempty"`
+	DirPaused                 bool   `json:"dirPaused,omitempty"`
+	AllowDelete               bool   `json:"allowDelete,omitempty"`
+	Persist                   bool   `json:"persist,omitempty"`
+	TrayIdleAutoPauseDisabled bool   `json:"trayIdleAutoPauseDisabled,omitempty"`
+	TrayIdleMinutes           int    `json:"trayIdleMinutes,omitempty"`
+	Title                     string `json:"title,omitempty"`
+	WindowWidth               int    `json:"windowWidth,omitempty"`
+	WindowHeight              int    `json:"windowHeight,omitempty"`
+	WindowMaximized           bool   `json:"windowMaximized,omitempty"`
 }
 
 // ScaleDIP converts device-independent pixels (96 DPI) to physical pixels at dpi.
@@ -158,6 +166,7 @@ func (p *Preferences) ApplyOptions(opts share.Options) {
 	if inbox == "" {
 		inbox = "."
 	}
+	p.ConfigVersion = CurrentConfigVersion
 	p.RootDir = opts.RootDir
 	p.Port = opts.Port
 	p.InboxDir = inbox
@@ -166,6 +175,8 @@ func (p *Preferences) ApplyOptions(opts share.Options) {
 	p.DirPaused = opts.DirPaused
 	p.AllowDelete = opts.AllowDelete
 	p.Persist = opts.Persist
+	p.TrayIdleAutoPauseDisabled = opts.TrayIdleAutoPauseDisabled
+	p.TrayIdleMinutes = opts.TrayIdleMinutes
 	p.Title = opts.Title
 }
 
@@ -347,15 +358,18 @@ func PreferencesFromOptions(opts share.Options) Preferences {
 		inbox = "."
 	}
 	return Preferences{
-		RootDir:     opts.RootDir,
-		Port:        opts.Port,
-		InboxDir:    inbox,
-		PIN:         opts.PIN,
-		ReadOnly:    opts.ReadOnly,
-		DirPaused:   opts.DirPaused,
-		AllowDelete: opts.AllowDelete,
-		Persist:     opts.Persist,
-		Title:       opts.Title,
+		ConfigVersion:             CurrentConfigVersion,
+		RootDir:                   opts.RootDir,
+		Port:                      opts.Port,
+		InboxDir:                  inbox,
+		PIN:                       opts.PIN,
+		ReadOnly:                  opts.ReadOnly,
+		DirPaused:                 opts.DirPaused,
+		AllowDelete:               opts.AllowDelete,
+		Persist:                   opts.Persist,
+		TrayIdleAutoPauseDisabled: opts.TrayIdleAutoPauseDisabled,
+		TrayIdleMinutes:           opts.TrayIdleMinutes,
+		Title:                     opts.Title,
 	}
 }
 

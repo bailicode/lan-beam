@@ -78,8 +78,9 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 BailiCode (MIT)"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_NAME}.exe"
+!define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "$(LaunchNowText)"
+!define MUI_FINISHPAGE_RUN_FUNCTION "LaunchAppAsStandardUser"
 !insertmacro MUI_PAGE_FINISH
 
 ; Uninstaller pages
@@ -107,6 +108,13 @@ LangString StopRunningMsg ${LANG_ENGLISH} "Stopping running ${APP_NAME} instance
     Sleep 700
   ${EndIf}
 !macroend
+
+Function LaunchAppAsStandardUser
+  ; Launch through Explorer so LanBeam starts at medium integrity (non-elevated),
+  ; avoiding Windows UIPI / WebView2 file-picker deadlocks when setup runs elevated.
+  SetOutPath "$INSTDIR"
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP_NAME}.exe"'
+FunctionEnd
 
 Function .onInit
   !insertmacro MULTIUSER_INIT

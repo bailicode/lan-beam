@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,63 +31,77 @@ type HostActions struct {
 	DiagnoseFirewall func(exePath string, port int) FirewallReport
 	OnConfigChanged  func(opts Options)
 	OnStatusChanged  func(status HostStatus)
+	OnAutoPaused     func(idleMinutes int)
 }
 
 // HostConfigPatch describes a partial update to the running server configuration.
 type HostConfigPatch struct {
-	RootDir     *string `json:"rootDir,omitempty"`
-	Host        *string `json:"host,omitempty"`
-	Port        *int    `json:"port,omitempty"`
-	InboxDir    *string `json:"inboxDir,omitempty"`
-	PIN         *string `json:"pin,omitempty"`
-	ReadOnly    *bool   `json:"readOnly,omitempty"`
-	DirPaused   *bool   `json:"dirPaused,omitempty"`
-	AllowDelete *bool   `json:"allowDelete,omitempty"`
-	Persist     *bool   `json:"persist,omitempty"`
-	Title       *string `json:"title,omitempty"`
+	RootDir           *string `json:"rootDir,omitempty"`
+	Host              *string `json:"host,omitempty"`
+	Port              *int    `json:"port,omitempty"`
+	InboxDir          *string `json:"inboxDir,omitempty"`
+	PIN               *string `json:"pin,omitempty"`
+	ReadOnly          *bool   `json:"readOnly,omitempty"`
+	DirPaused         *bool   `json:"dirPaused,omitempty"`
+	AllowDelete       *bool   `json:"allowDelete,omitempty"`
+	Persist           *bool   `json:"persist,omitempty"`
+	TrayIdleAutoPause *bool   `json:"trayIdleAutoPause,omitempty"`
+	TrayIdleMinutes   *int    `json:"trayIdleMinutes,omitempty"`
+	Title             *string `json:"title,omitempty"`
 }
 
 // HostStatus summarizes the live server state exposed only to the authorized local host UI.
 type HostStatus struct {
-	RootDir       string         `json:"rootDir"`
-	Host          string         `json:"host"`
-	Port          int            `json:"port"`
-	InboxDir      string         `json:"inboxDir"`
-	PIN           string         `json:"pin"`
-	ReadOnly      bool           `json:"readOnly"`
-	AllowDelete   bool           `json:"allowDelete"`
-	Persist       bool           `json:"persist"`
-	Title         string         `json:"title"`
-	Version       string         `json:"version"`
-	Paused        bool           `json:"paused"`
-	DirPaused     bool           `json:"dirPaused"`
-	URLs          []AddressInfo  `json:"urls"`
-	PrimaryURL    string         `json:"primaryUrl"`
-	Firewall      FirewallReport `json:"firewall"`
-	CanPickFolder bool           `json:"canPickFolder"`
-	CanOpenFolder bool           `json:"canOpenFolder"`
-	CanAllowFW    bool           `json:"canAllowFirewall"`
+	RootDir           string         `json:"rootDir"`
+	Host              string         `json:"host"`
+	Port              int            `json:"port"`
+	InboxDir          string         `json:"inboxDir"`
+	PIN               string         `json:"pin"`
+	ReadOnly          bool           `json:"readOnly"`
+	AllowDelete       bool           `json:"allowDelete"`
+	Persist           bool           `json:"persist"`
+	TrayIdleAutoPause bool           `json:"trayIdleAutoPause"`
+	TrayIdleMinutes   int            `json:"trayIdleMinutes"`
+	Title             string         `json:"title"`
+	Version           string         `json:"version"`
+	Paused            bool           `json:"paused"`
+	DirPaused         bool           `json:"dirPaused"`
+	URLs              []AddressInfo  `json:"urls"`
+	PrimaryURL        string         `json:"primaryUrl"`
+	BoundIPs          []string       `json:"boundIps,omitempty"`
+	Firewall          FirewallReport `json:"firewall"`
+	CanPickFolder     bool           `json:"canPickFolder"`
+	CanOpenFolder     bool           `json:"canOpenFolder"`
+	CanAllowFW        bool           `json:"canAllowFirewall"`
 }
 
 // Manager supervises a live LANBeam Server with hot-reloadable config and loopback-only host controls.
 type Manager struct {
-	mu            sync.RWMutex
-	opts          Options
-	server        *Server
-	serverHandler http.Handler
-	httpSrv       *http.Server
-	listener      net.Listener
-	port          int
-	urls          []AddressInfo
-	fw            FirewallReport
-	paused        bool
-	dirPaused     bool
-	hostToken     string
-	enableHostAPI bool
-	actions       HostActions
-	baseCtx       context.Context
-	closed        bool
-	exePath       string
+	mu               sync.RWMutex
+	opts             Options
+	server           *Server
+	serverHandler    http.Handler
+	httpSrv          *http.Server
+	listeners        map[string]net.Listener
+	boundOrder       []string
+	port             int
+	urls             []AddressInfo
+	fw               FirewallReport
+	paused           bool
+	dirPaused        bool
+	inTray           bool
+	inFlightActivity int
+	lastActivity     time.Time
+	idleTimer        *time.Timer
+	idleTimerGen     uint64
+	nowFn            func() time.Time
+	idleUnit         time.Duration
+	hostToken        string
+	enableHostAPI    bool
+	actions          HostActions
+	baseCtx          context.Context
+	closed           bool
+	exePath          string
 }
 
 // NewManager creates a Manager with normalized initial options.
@@ -107,6 +122,7 @@ func NewManager(opts Options, enableHostAPI bool, actions HostActions) (*Manager
 	m := &Manager{
 		opts:          norm,
 		dirPaused:     norm.DirPaused,
+		lastActivity:  time.Now(),
 		hostToken:     token,
 		enableHostAPI: enableHostAPI,
 		actions:       actions,
@@ -206,11 +222,17 @@ func (m *Manager) PrimaryURL() string {
 func (m *Manager) HostLocalURL() string {
 	m.mu.RLock()
 	port := m.port
+	host := m.opts.Host
 	m.mu.RUnlock()
-	if m.enableHostAPI && m.hostToken != "" {
-		return fmt.Sprintf("http://127.0.0.1:%d/?host_token=%s", port, m.hostToken)
+	localHost := "127.0.0.1"
+	if host == "::1" {
+		localHost = "::1"
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d/", port)
+	base := "http://" + net.JoinHostPort(localHost, strconv.Itoa(port))
+	if m.enableHostAPI && m.hostToken != "" {
+		return fmt.Sprintf("%s/?host_token=%s", base, m.hostToken)
+	}
+	return base + "/"
 }
 
 func (m *Manager) newConfiguredServer(opts Options, urls []AddressInfo, fw FirewallReport) (*Server, error) {
@@ -259,35 +281,44 @@ func (m *Manager) Start(ctx context.Context) (HostStatus, error) {
 	opts := m.opts
 	m.mu.Unlock()
 
-	ln, actualPort, err := ListenWithFallback(opts.Host, opts.Port, DefaultPortFallbackAttempts)
+	res, err := ListenLANWithFallback(opts.Host, opts.Port, DefaultPortFallbackAttempts, m.enableHostAPI || opts.Host == DefaultHost)
 	if err != nil {
 		return HostStatus{}, err
 	}
-	urls := DiscoverLANAddresses(actualPort)
-	fw := m.diagnoseFirewall(opts.Host, actualPort)
+	fw := m.diagnoseFirewall(opts.Host, res.Port)
 
-	srv, err := m.newConfiguredServer(opts, urls, fw)
+	srv, err := m.newConfiguredServer(opts, res.URLs, fw)
 	if err != nil {
-		_ = ln.Close()
+		res.Close()
 		return HostStatus{}, err
 	}
 	httpSrv := m.newHTTPServer()
+
+	listenersMap := make(map[string]net.Listener, len(res.Listeners))
+	order := make([]string, 0, len(res.Listeners))
+	for _, bl := range res.Listeners {
+		listenersMap[bl.IP] = bl.Listener
+		order = append(order, bl.IP)
+	}
 
 	m.mu.Lock()
 	m.opts = srv.Options()
 	m.server = srv
 	m.serverHandler = srv.Handler()
 	m.httpSrv = httpSrv
-	m.listener = ln
-	m.port = actualPort
-	m.urls = urls
+	m.listeners = listenersMap
+	m.boundOrder = order
+	m.port = res.Port
+	m.urls = res.URLs
 	m.fw = fw
 	status := m.statusLocked()
 	m.mu.Unlock()
 
-	go func() {
-		_ = httpSrv.Serve(ln)
-	}()
+	for _, bl := range res.Listeners {
+		go func(l net.Listener) {
+			_ = httpSrv.Serve(l)
+		}(bl.Listener)
+	}
 
 	if m.actions.OnStatusChanged != nil {
 		m.actions.OnStatusChanged(status)
@@ -303,12 +334,21 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
+	m.stopIdleTimerLocked()
 	srv := m.server
 	httpSrv := m.httpSrv
+	listeners := m.listeners
+	m.listeners = nil
+	m.boundOrder = nil
 	m.mu.Unlock()
 
 	if srv != nil {
 		srv.CloseHub()
+	}
+	for _, ln := range listeners {
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 	if httpSrv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -332,24 +372,27 @@ func (m *Manager) statusLocked() HostStatus {
 		primary = urls[0].URL
 	}
 	return HostStatus{
-		RootDir:       m.opts.RootDir,
-		Host:          m.opts.Host,
-		Port:          m.port,
-		InboxDir:      m.opts.InboxDir,
-		PIN:           m.opts.PIN,
-		ReadOnly:      m.opts.ReadOnly,
-		AllowDelete:   m.opts.AllowDelete,
-		Persist:       m.opts.Persist,
-		Title:         m.opts.Title,
-		Version:       m.opts.Version,
-		Paused:        m.paused,
-		DirPaused:     m.dirPaused,
-		URLs:          urls,
-		PrimaryURL:    primary,
-		Firewall:      m.fw,
-		CanPickFolder: m.actions.PickFolder != nil,
-		CanOpenFolder: m.actions.OpenFolder != nil,
-		CanAllowFW:    m.actions.AllowFirewall != nil,
+		RootDir:           m.opts.RootDir,
+		Host:              m.opts.Host,
+		Port:              m.port,
+		InboxDir:          m.opts.InboxDir,
+		PIN:               m.opts.PIN,
+		ReadOnly:          m.opts.ReadOnly,
+		AllowDelete:       m.opts.AllowDelete,
+		Persist:           m.opts.Persist,
+		TrayIdleAutoPause: !m.opts.TrayIdleAutoPauseDisabled,
+		TrayIdleMinutes:   m.opts.TrayIdleMinutes,
+		Title:             m.opts.Title,
+		Version:           m.opts.Version,
+		Paused:            m.paused,
+		DirPaused:         m.dirPaused,
+		URLs:              urls,
+		PrimaryURL:        primary,
+		BoundIPs:          append([]string(nil), m.boundOrder...),
+		Firewall:          m.fw,
+		CanPickFolder:     m.actions.PickFolder != nil,
+		CanOpenFolder:     m.actions.OpenFolder != nil,
+		CanAllowFW:        m.actions.AllowFirewall != nil,
 	}
 }
 
@@ -397,6 +440,15 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	if patch.Persist != nil {
 		next.Persist = *patch.Persist
 	}
+	if patch.TrayIdleAutoPause != nil {
+		next.TrayIdleAutoPauseDisabled = !*patch.TrayIdleAutoPause
+	}
+	if patch.TrayIdleMinutes != nil {
+		if *patch.TrayIdleMinutes < MinTrayIdlePauseMinutes || *patch.TrayIdleMinutes > MaxTrayIdlePauseMinutes {
+			return HostStatus{}, false, fmt.Errorf("空闲暂停时间须为 %d~%d 分钟", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes)
+		}
+		next.TrayIdleMinutes = *patch.TrayIdleMinutes
+	}
 	if patch.Title != nil {
 		next.Title = *patch.Title
 	}
@@ -420,6 +472,8 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		m.dirPaused = m.opts.DirPaused
 		m.server = srv
 		m.serverHandler = srv.Handler()
+		m.lastActivity = m.nowLocked()
+		m.rescheduleIdleTimerLocked()
 		status := m.statusLocked()
 		savedOpts := m.opts
 		m.mu.Unlock()
@@ -436,45 +490,62 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		return status, false, nil
 	}
 
-	ln, actualPort, err := ListenWithFallback(next.Host, next.Port, DefaultPortFallbackAttempts)
+	res, err := ListenLANWithFallback(next.Host, next.Port, DefaultPortFallbackAttempts, m.enableHostAPI || next.Host == DefaultHost)
 	if err != nil {
 		return HostStatus{}, false, err
 	}
-	urls := DiscoverLANAddresses(actualPort)
-	fw := m.diagnoseFirewall(next.Host, actualPort)
-	srv, err := m.newConfiguredServer(next, urls, fw)
+	fw := m.diagnoseFirewall(next.Host, res.Port)
+	srv, err := m.newConfiguredServer(next, res.URLs, fw)
 	if err != nil {
-		_ = ln.Close()
+		res.Close()
 		return HostStatus{}, false, err
 	}
 	newHTTPSrv := m.newHTTPServer()
 
+	newListeners := make(map[string]net.Listener, len(res.Listeners))
+	newOrder := make([]string, 0, len(res.Listeners))
+	for _, bl := range res.Listeners {
+		newListeners[bl.IP] = bl.Listener
+		newOrder = append(newOrder, bl.IP)
+	}
+
 	m.mu.Lock()
 	oldSrv := m.server
 	oldHTTPSrv := m.httpSrv
+	oldListeners := m.listeners
 	m.opts = srv.Options()
-	m.opts.Port = actualPort
+	m.opts.Port = res.Port
 	m.dirPaused = m.opts.DirPaused
 	m.server = srv
 	m.serverHandler = srv.Handler()
 	m.httpSrv = newHTTPSrv
-	m.listener = ln
-	m.port = actualPort
-	m.urls = urls
+	m.listeners = newListeners
+	m.boundOrder = newOrder
+	m.port = res.Port
+	m.urls = res.URLs
 	m.fw = fw
+	m.lastActivity = m.nowLocked()
+	m.rescheduleIdleTimerLocked()
 	status := m.statusLocked()
 	savedOpts := m.opts
 	m.mu.Unlock()
 
-	go func() {
-		_ = newHTTPSrv.Serve(ln)
-	}()
+	for _, bl := range res.Listeners {
+		go func(l net.Listener) {
+			_ = newHTTPSrv.Serve(l)
+		}(bl.Listener)
+	}
 
 	// Delay old server shutdown briefly so the caller's HTTP response finishes cleanly.
 	go func() {
 		time.Sleep(250 * time.Millisecond)
 		if oldSrv != nil {
 			oldSrv.CloseHub()
+		}
+		for _, ln := range oldListeners {
+			if ln != nil {
+				_ = ln.Close()
+			}
 		}
 		if oldHTTPSrv != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -497,6 +568,12 @@ func (m *Manager) SetPaused(paused bool) HostStatus {
 	m.mu.Lock()
 	changed := m.paused != paused
 	m.paused = paused
+	if paused {
+		m.stopIdleTimerLocked()
+	} else {
+		m.lastActivity = m.nowLocked()
+		m.rescheduleIdleTimerLocked()
+	}
 	srv := m.server
 	status := m.statusLocked()
 	m.mu.Unlock()
@@ -506,9 +583,11 @@ func (m *Manager) SetPaused(paused bool) HostStatus {
 			srv.NotifyPausedAndDisconnectRemote(status.DirPaused)
 		} else {
 			srv.Broadcast("host.status", map[string]any{
-				"paused":    false,
-				"dirPaused": status.DirPaused,
-				"message":   hostResumedMessage,
+				"paused":            false,
+				"dirPaused":         status.DirPaused,
+				"trayIdleAutoPause": status.TrayIdleAutoPause,
+				"trayIdleMinutes":   status.TrayIdleMinutes,
+				"message":           hostResumedMessage,
 			})
 		}
 	}
@@ -578,17 +657,95 @@ func (m *Manager) TriggerHostUIAction(action string) {
 	}
 }
 
-// RefreshNetwork re-scans LAN interfaces and host firewall rules.
+// RefreshNetwork re-scans LAN interfaces, syncs bound private LAN listeners in "lan" mode, and refreshes firewall rules.
 func (m *Manager) RefreshNetwork() HostStatus {
 	m.mu.RLock()
 	host := m.opts.Host
 	port := m.port
+	httpSrv := m.httpSrv
+	closed := m.closed
+	existing := make(map[string]net.Listener, len(m.listeners))
+	for ip, ln := range m.listeners {
+		existing[ip] = ln
+	}
 	m.mu.RUnlock()
 
-	urls := DiscoverLANAddresses(port)
+	discovered := DiscoverLANAddresses(port)
+
+	if !closed && httpSrv != nil && host == DefaultHost && port > 0 {
+		reqIPs, optIPs, err := bindTargetsForHost(host, true, discovered)
+		if err == nil {
+			desired := make(map[string]bool, len(reqIPs)+len(optIPs))
+			for _, ip := range reqIPs {
+				desired[ip] = true
+			}
+			for _, ip := range optIPs {
+				desired[ip] = true
+			}
+
+			var toClose []net.Listener
+			m.mu.Lock()
+			if !m.closed && m.httpSrv == httpSrv && m.port == port {
+				for ip, ln := range m.listeners {
+					parsed := net.ParseIP(ip)
+					if parsed != nil && parsed.IsLoopback() {
+						continue
+					}
+					if !desired[ip] {
+						delete(m.listeners, ip)
+						toClose = append(toClose, ln)
+					}
+				}
+			}
+			m.mu.Unlock()
+			for _, ln := range toClose {
+				if ln != nil {
+					_ = ln.Close()
+				}
+			}
+
+			for _, ip := range optIPs {
+				if _, ok := existing[ip]; ok {
+					continue
+				}
+				ln, _, bErr := listenSingleIP(ip, port)
+				if bErr != nil {
+					continue
+				}
+				attached := false
+				m.mu.Lock()
+				if !m.closed && m.httpSrv == httpSrv && m.port == port {
+					if m.listeners == nil {
+						m.listeners = make(map[string]net.Listener)
+					}
+					if _, dup := m.listeners[ip]; !dup {
+						m.listeners[ip] = ln
+						attached = true
+					}
+				}
+				m.mu.Unlock()
+				if attached {
+					go func(l net.Listener) {
+						_ = httpSrv.Serve(l)
+					}(ln)
+				} else {
+					_ = ln.Close()
+				}
+			}
+		}
+	}
+
 	fw := m.diagnoseFirewall(host, port)
 
 	m.mu.Lock()
+	activeBound := make([]BoundListener, 0, len(m.listeners))
+	order := make([]string, 0, len(m.listeners))
+	for ip, ln := range m.listeners {
+		activeBound = append(activeBound, BoundListener{IP: ip, Listener: ln})
+		order = append(order, ip)
+	}
+	urls := buildBoundAddressInfos(activeBound, port, discovered)
+	m.boundOrder = order
 	m.urls = urls
 	m.fw = fw
 	srv := m.server
@@ -887,9 +1044,13 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title string) {
 	_, _ = io.WriteString(w, page)
 }
 
-// Handler returns the root HTTP handler enforcing host token isolation and pause semantics.
+// Handler returns the root HTTP handler enforcing LAN-only access, host token isolation, and pause semantics.
 func (m *Manager) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !IsAllowedLANClientRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "forbidden: LAN access only")
+			return
+		}
 		if m.enableHostAPI && r.Method == http.MethodGet && r.URL.Path == "/" {
 			if tok := r.URL.Query().Get("host_token"); tok != "" {
 				if isLoopbackRequest(r) && m.isValidToken(tok) {
@@ -915,6 +1076,10 @@ func (m *Manager) Handler() http.Handler {
 			if !m.isHostAuthorized(r) {
 				writeJSONError(w, http.StatusForbidden, "host management requires authorized loopback session")
 				return
+			}
+			if isTrackableActivityRequest(r) {
+				finish := m.beginActivity()
+				defer finish()
 			}
 			m.handleHostAPI(w, r)
 			return
@@ -948,6 +1113,10 @@ func (m *Manager) Handler() http.Handler {
 		if h == nil {
 			writeJSONError(w, http.StatusServiceUnavailable, "server not ready")
 			return
+		}
+		if isTrackableActivityRequest(r) {
+			finish := m.beginActivity()
+			defer finish()
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -997,6 +1166,36 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status": m.SetDirPaused(req.Paused),
+		})
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/tray-idle":
+		var req struct {
+			Enabled *bool `json:"enabled"`
+			Minutes *int  `json:"minutes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid json body")
+			return
+		}
+		enabled := m.Status().TrayIdleAutoPause
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		mins := 0
+		if req.Minutes != nil {
+			if *req.Minutes < MinTrayIdlePauseMinutes || *req.Minutes > MaxTrayIdlePauseMinutes {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("空闲暂停时间须为 %d~%d 分钟", MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes))
+				return
+			}
+			mins = *req.Minutes
+		}
+		status, err := m.SetTrayIdleAutoPause(enabled, mins)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": status,
 		})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/pick-folder":

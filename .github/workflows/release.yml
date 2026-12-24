@@ -4,11 +4,10 @@ on:
   push:
     tags:
       - 'v*'
-      - 'pre-v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.2.0 or v1.2.0)'
+        description: 'Release version (e.g. 1.2.0, v1.2.0, or v0.1.0-pre.1)'
         required: true
         type: string
       draft:
@@ -57,29 +56,14 @@ jobs:
             IS_PRE="false"
           fi
           RAW_VER="$(echo "$RAW_VER" | xargs)"
-          if [[ "$RAW_VER" == pre-v* ]]; then
-            BASE="${RAW_VER#pre-v}"
-            if [[ ! "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-              echo "Invalid pre-release version: '$RAW_VER'" >&2
-              exit 1
-            fi
-            TAG="$RAW_VER"
-            if [[ "$BASE" == *-* ]]; then
-              VERSION="$BASE"
-            else
-              VERSION="${BASE}-pre"
-            fi
+          VERSION="${RAW_VER#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid SemVer version: '$RAW_VER'" >&2
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          if [[ "$VERSION" == *-* ]]; then
             IS_PRE="true"
-          else
-            VERSION="${RAW_VER#v}"
-            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-              echo "Invalid SemVer version: '$RAW_VER'" >&2
-              exit 1
-            fi
-            TAG="v${VERSION}"
-            if [[ "$VERSION" == *-* ]]; then
-              IS_PRE="true"
-            fi
           fi
           {
             echo "version=${VERSION}"
@@ -233,6 +217,7 @@ jobs:
             --tag "$TAG" \
             --repo "$REPO" \
             --intro packaging/release-intro.md \
+            --changelog CHANGELOG.md \
             --out-body release-notes.md \
             --out-sums dist/SHA256SUMS.txt
       - name: Publish GitHub Release

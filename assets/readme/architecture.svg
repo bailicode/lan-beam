@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="440" viewBox="0 0 1200 440"
+     role="img" aria-labelledby="title desc">
+  <title id="title">LanBeam 双模式安全隔离与局域网直连架构</title>
+  <desc id="desc">展示宿主机本机控制隔离（127.0.0.1 与随机 hostToken）、局域网无超时流式传输与安全边界，以及远端设备免装客户端接入方式。</desc>
+
+  <defs>
+    <marker id="ar-blue" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#60A5FA"/>
+    </marker>
+    <marker id="ar-green" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4ADE80"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="0.75" y="0.75" width="1198.5" height="438.5" rx="24" fill="#0B0F17" stroke="#232C40" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="44" y="48" fill="#F3F4F6" font-size="26" font-weight="700"
+        font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">双模式安全隔离与零云端架构</text>
+  <text x="1156" y="46" text-anchor="end" fill="#9CA3AF" font-size="16" font-weight="500" letter-spacing="0.6"
+        font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">HTTP / SSE · ZERO CLOUD · CGO=0</text>
+  <line x1="44" y1="64" x2="1156" y2="64" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- Zone 1: Host (Loopback Only) -->
+  <g transform="translate(44 84)">
+    <rect x="0" y="0" width="340" height="316" rx="16" fill="#111724" stroke="#232C40" stroke-width="1.2"/>
+    <rect x="0" y="0" width="340" height="4" rx="2" fill="#4ADE80"/>
+    <text x="22" y="38" fill="#F3F4F6" font-size="22" font-weight="700"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">宿主机 · 仅限本机</text>
+    <text x="22" y="64" fill="#4ADE80" font-size="17" font-weight="500"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">127.0.0.1 + 32B hostToken</text>
+
+    <rect x="18" y="84" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="111" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">极轻桌面外壳</text>
+    <text x="34" y="135" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">WebView2 关窗销毁 · 托盘待机</text>
+
+    <rect x="18" y="160" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="187" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">跨平台免配置</text>
+    <text x="34" y="211" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">macOS / Linux 自动唤起浏览器</text>
+
+    <rect x="18" y="236" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="263" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">本机控制与动态</text>
+    <text x="34" y="287" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">热切配置 · 暂停 · 访问动态 · UAC</text>
+  </g>
+
+  <!-- Connector 1 <-> 2 -->
+  <line x1="388" y1="242" x2="426" y2="242" stroke="#4ADE80" stroke-width="2.4" marker-start="url(#ar-green)" marker-end="url(#ar-green)"/>
+
+  <!-- Zone 2: Core Go Server -->
+  <g transform="translate(430 84)">
+    <rect x="0" y="0" width="340" height="316" rx="16" fill="#111724" stroke="#232C40" stroke-width="1.2"/>
+    <rect x="0" y="0" width="340" height="4" rx="2" fill="#3B82F6"/>
+    <text x="22" y="38" fill="#F3F4F6" font-size="22" font-weight="700"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">纯 Go 核心服务</text>
+    <text x="22" y="64" fill="#60A5FA" font-size="17" font-weight="500"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">单二进制内嵌前端 · 纯局域网</text>
+
+    <rect x="18" y="84" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="111" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">智能网卡优选</text>
+    <text x="34" y="135" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">降权 WSL / Docker / Clash 网卡</text>
+
+    <rect x="18" y="160" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="187" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">无超时流式传输</text>
+    <text x="34" y="211" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">Timeout=0 · Range 续传 · 流式 Zip</text>
+
+    <rect x="18" y="236" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="263" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">目录安全防线</text>
+    <text x="34" y="287" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">防穿越 · 默认禁删 · 防同源 XSS</text>
+  </g>
+
+  <!-- Connector 2 <-> 3 -->
+  <line x1="774" y1="242" x2="812" y2="242" stroke="#60A5FA" stroke-width="2.4" marker-start="url(#ar-blue)" marker-end="url(#ar-blue)"/>
+
+  <!-- Zone 3: Remote LAN Peers -->
+  <g transform="translate(816 84)">
+    <rect x="0" y="0" width="340" height="316" rx="16" fill="#111724" stroke="#232C40" stroke-width="1.2"/>
+    <rect x="0" y="0" width="340" height="4" rx="2" fill="#FBBF24"/>
+    <text x="22" y="38" fill="#F3F4F6" font-size="22" font-weight="700"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">局域网远端设备</text>
+    <text x="22" y="64" fill="#FBBF24" font-size="17" font-weight="500"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAN-IP:7010 · 可选 PIN 保护</text>
+
+    <rect x="18" y="84" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="111" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">手机 / 电脑浏览器</text>
+    <text x="34" y="135" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">扫码即连 · 自动隐藏控制区</text>
+
+    <rect x="18" y="160" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="187" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">管理接口严禁越权</text>
+    <text x="34" y="211" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">调用 /api/host/* 一律返回 403</text>
+
+    <rect x="18" y="236" width="304" height="64" rx="10" fill="#172033" stroke="#26324A" stroke-width="1"/>
+    <text x="34" y="263" fill="#F3F4F6" font-size="20" font-weight="600"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">CLI 与 curl 直传</text>
+    <text x="34" y="287" fill="#9CA3AF" font-size="17.5"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">支持 --cli 与 HTTP 接口上传</text>
+  </g>
+</svg>

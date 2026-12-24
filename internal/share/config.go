@@ -10,25 +10,39 @@ import (
 // DefaultPort is the default listening port for LANBeam.
 const DefaultPort = 7010
 
+// DefaultHost is the default bind mode: private LAN IPs plus 127.0.0.1 only (never wildcard or public IPs).
+const DefaultHost = "lan"
+
 // DefaultPortFallbackAttempts is the number of sequential port attempts before falling back to a random port.
 const DefaultPortFallbackAttempts = 3
 
+const (
+	// DefaultTrayIdlePauseMinutes is the default idle duration in tray before auto-pausing all sharing.
+	DefaultTrayIdlePauseMinutes = 10
+	// MinTrayIdlePauseMinutes is the minimum allowed tray idle pause timeout.
+	MinTrayIdlePauseMinutes = 1
+	// MaxTrayIdlePauseMinutes is the maximum allowed tray idle pause timeout (24 hours).
+	MaxTrayIdlePauseMinutes = 1440
+)
+
 // Options configures a LANBeam server instance.
 type Options struct {
-	RootDir     string // Shared root directory (defaults to ".")
-	Host        string // Bind address (defaults to "0.0.0.0")
-	Port        int    // Starting port (defaults to 7010; 0 = random)
-	InboxDir    string // Relative subdir for stream uploads (defaults to "received"; "." or "" = root)
-	PIN         string // Optional access PIN
-	ReadOnly    bool   // Disables all writes (messages, uploads, mkdir, delete)
-	DirPaused   bool   // Independently pause shared directory access while keeping live stream active
-	AllowDelete bool   // Allows physical deletion of host files/dirs under RootDir
-	Persist     bool   // Persist stream history to <RootDir>/.lanbeam/history.json
-	Title       string // Optional custom page title
-	OpenBrowser bool   // Auto-open browser on start
-	NoQR        bool   // Suppress terminal QR output
-	Debug       bool   // Enable HTTP access logging
-	Version     string // LANBeam version string
+	RootDir                   string // Shared root directory (defaults to ".")
+	Host                      string // Bind address ("lan" binds private LAN IPs + 127.0.0.1; never wildcard or public IPs)
+	Port                      int    // Starting port (defaults to 7010; 0 = random)
+	InboxDir                  string // Relative subdir for stream uploads (defaults to "received"; "." or "" = root)
+	PIN                       string // Optional access PIN
+	ReadOnly                  bool   // Disables all writes (messages, uploads, mkdir, delete)
+	DirPaused                 bool   // Independently pause shared directory access while keeping live stream active
+	AllowDelete               bool   // Allows physical deletion of host files/dirs under RootDir
+	Persist                   bool   // Persist stream history to <RootDir>/.lanbeam/history.json
+	TrayIdleAutoPauseDisabled bool   // Disable auto-pausing all sharing after idling in tray (false = enabled by default)
+	TrayIdleMinutes           int    // Idle timeout in minutes while in tray (0 normalizes to 10; valid 1..1440)
+	Title                     string // Optional custom page title
+	OpenBrowser               bool   // Auto-open browser on start
+	NoQR                      bool   // Suppress terminal QR output
+	Debug                     bool   // Enable HTTP access logging
+	Version                   string // LANBeam version string
 }
 
 // Normalize resolves paths, applies defaults, and validates options.
@@ -52,11 +66,19 @@ func (o *Options) Normalize() error {
 	}
 	o.RootDir = absRoot
 
-	if strings.TrimSpace(o.Host) == "" {
-		o.Host = "0.0.0.0"
+	normHost, err := ValidateAndNormalizeBindHost(o.Host)
+	if err != nil {
+		return err
 	}
+	o.Host = normHost
 	if o.Port < 0 || o.Port > 65535 {
 		return fmt.Errorf("invalid port %d (must be 0..65535)", o.Port)
+	}
+	if o.TrayIdleMinutes == 0 {
+		o.TrayIdleMinutes = DefaultTrayIdlePauseMinutes
+	}
+	if o.TrayIdleMinutes < MinTrayIdlePauseMinutes || o.TrayIdleMinutes > MaxTrayIdlePauseMinutes {
+		return fmt.Errorf("invalid tray idle minutes %d (must be %d..%d)", o.TrayIdleMinutes, MinTrayIdlePauseMinutes, MaxTrayIdlePauseMinutes)
 	}
 
 	inbox := strings.TrimSpace(strings.ReplaceAll(o.InboxDir, "\\", "/"))

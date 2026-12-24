@@ -31,6 +31,7 @@ type Message struct {
 	Sender      string       `json:"sender"`
 	SenderIP    string       `json:"senderIP"`
 	Text        string       `json:"text,omitempty"`
+	Sensitive   bool         `json:"sensitive,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 	CreatedAt   time.Time    `json:"createdAt"`
 }

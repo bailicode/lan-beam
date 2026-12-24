@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bailicode/lan-beam/internal/desktop"
+	"github.com/bailicode/lan-beam/internal/share"
 )
 
 func TestParseCLIArgsDefaults(t *testing.T) {
@@ -19,8 +20,8 @@ func TestParseCLIArgsDefaults(t *testing.T) {
 	if cfg.opts.Port != 7010 {
 		t.Fatalf("Port = %d, want 7010", cfg.opts.Port)
 	}
-	if cfg.opts.Host != "0.0.0.0" {
-		t.Fatalf("Host = %q, want 0.0.0.0", cfg.opts.Host)
+	if cfg.opts.Host != share.DefaultHost {
+		t.Fatalf("Host = %q, want %q", cfg.opts.Host, share.DefaultHost)
 	}
 	if cfg.opts.InboxDir != "received" {
 		t.Fatalf("InboxDir = %q, want received", cfg.opts.InboxDir)
@@ -148,5 +149,82 @@ func TestParseCLIArgsPortableAndVersion(t *testing.T) {
 	}
 	if !cfg.explicit["portable"] {
 		t.Fatalf("expected explicit[portable]=true")
+	}
+}
+
+func TestMergeDesktopPrefsTrayIdleSettings(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty / legacy prefs keep auto-pause enabled and normalize minutes to default 10.
+	legacyOpts := mergeDesktopPrefs(cfg, desktop.Preferences{})
+	if legacyOpts.TrayIdleAutoPauseDisabled {
+		t.Fatal("expected legacy prefs to keep tray idle auto-pause enabled")
+	}
+	if legacyOpts.TrayIdleMinutes != 0 {
+		t.Fatalf("expected TrayIdleMinutes=0 before Normalize, got %d", legacyOpts.TrayIdleMinutes)
+	}
+
+	// Valid disabled + custom minutes merge accurately.
+	customOpts := mergeDesktopPrefs(cfg, desktop.Preferences{
+		TrayIdleAutoPauseDisabled: true,
+		TrayIdleMinutes:           30,
+	})
+	if !customOpts.TrayIdleAutoPauseDisabled || customOpts.TrayIdleMinutes != 30 {
+		t.Fatalf("unexpected custom tray idle merge: %+v", customOpts)
+	}
+
+	// Corrupted out-of-range minutes are ignored safely so startup falls back to default 10.
+	for _, bad := range []int{-1, 9999} {
+		opts := mergeDesktopPrefs(cfg, desktop.Preferences{TrayIdleMinutes: bad})
+		if opts.TrayIdleMinutes != 0 {
+			t.Fatalf("expected out-of-range minutes %d ignored, got %d", bad, opts.TrayIdleMinutes)
+		}
+	}
+}
+
+func TestMergeDesktopPrefsMigratesLegacyPort7000(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy v1 config (ConfigVersion < 2) with retired default port 7000 migrates to 7010.
+	legacy := mergeDesktopPrefs(cfg, desktop.Preferences{Port: desktop.LegacyDefaultPort})
+	if legacy.Port != share.DefaultPort {
+		t.Fatalf("expected legacy port 7000 migrated to %d, got %d", share.DefaultPort, legacy.Port)
+	}
+
+	// Legacy v1 config with an explicit custom port (e.g. 7055) keeps the user's port.
+	customLegacy := mergeDesktopPrefs(cfg, desktop.Preferences{Port: 7055})
+	if customLegacy.Port != 7055 {
+		t.Fatalf("expected custom legacy port 7055 preserved, got %d", customLegacy.Port)
+	}
+
+	// v2 config where the user intentionally chose 7000 keeps 7000.
+	v2Intentional := mergeDesktopPrefs(cfg, desktop.Preferences{
+		ConfigVersion: desktop.CurrentConfigVersion,
+		Port:          desktop.LegacyDefaultPort,
+	})
+	if v2Intentional.Port != desktop.LegacyDefaultPort {
+		t.Fatalf("expected v2 intentional port %d preserved, got %d", desktop.LegacyDefaultPort, v2Intentional.Port)
+	}
+}
+
+func TestParseCLIArgsNoDeelevateFlag(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs([]string{"--no-deelevate", "./share"}, &buf)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.noDeelevate {
+		t.Fatalf("expected cfg.noDeelevate=true, got %+v", cfg)
+	}
+	if !cfg.hasRootArg || cfg.opts.RootDir != "./share" {
+		t.Fatalf("expected --no-deelevate not to consume positional dir, got %+v", cfg)
 	}
 }

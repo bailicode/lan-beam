@@ -28,6 +28,9 @@ func TestPreferencesSaveLoadAndFallback(t *testing.T) {
 		Title:       "测试共享",
 	}
 	want := PreferencesFromOptions(opts)
+	if want.ConfigVersion != CurrentConfigVersion {
+		t.Fatalf("PreferencesFromOptions ConfigVersion = %d, want %d", want.ConfigVersion, CurrentConfigVersion)
+	}
 	if err := SavePreferences(cfgPath, want); err != nil {
 		t.Fatalf("SavePreferences: %v", err)
 	}
@@ -56,7 +59,7 @@ func TestPreferencesWindowStatePersistenceAndSafeMerge(t *testing.T) {
 
 	initial := Preferences{
 		RootDir:         shareDir,
-		Port:            7000,
+		Port:            7010,
 		InboxDir:        "received",
 		WindowWidth:     1420,
 		WindowHeight:    880,
@@ -83,6 +86,9 @@ func TestPreferencesWindowStatePersistenceAndSafeMerge(t *testing.T) {
 		t.Fatalf("UpdatePreferences ApplyOptions: %v", err)
 	}
 	afterOpts := LoadPreferences(cfgPath)
+	if afterOpts.ConfigVersion != CurrentConfigVersion {
+		t.Fatalf("ApplyOptions ConfigVersion = %d, want %d", afterOpts.ConfigVersion, CurrentConfigVersion)
+	}
 	if afterOpts.RootDir != shareDir2 || afterOpts.Port != 7088 || !afterOpts.DirPaused || afterOpts.InboxDir != "." {
 		t.Fatalf("options not updated as expected: %+v", afterOpts)
 	}
@@ -244,5 +250,46 @@ func TestResolveStoragePathsPortableAndStandard(t *testing.T) {
 	macMarked := ResolveStoragePathsForExecutable(macExe, false, cfgBase, cacheBase)
 	if !macMarked.Portable || macMarked.BaseDir != macParent {
 		t.Fatalf("macOS marker portable mismatch: %+v (want BaseDir=%q)", macMarked, macParent)
+	}
+}
+
+func TestPreferencesTrayIdleDefaultsLegacyAndRoundTrip(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+
+	// Legacy config.json without tray-idle fields defaults to enabled (disabled=false) and 0 (-> 10 min on Normalize).
+	if err := os.WriteFile(cfgPath, []byte(`{"rootDir":"D:\\Share","port":7010}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy := LoadPreferences(cfgPath)
+	if legacy.TrayIdleAutoPauseDisabled {
+		t.Fatalf("expected legacy config to default tray idle auto-pause enabled, got %+v", legacy)
+	}
+	if legacy.TrayIdleMinutes != 0 {
+		t.Fatalf("expected legacy config TrayIdleMinutes=0 (normalized to 10), got %d", legacy.TrayIdleMinutes)
+	}
+
+	// Explicit disabled + custom minutes round-trips cleanly and survives window state merge.
+	want := Preferences{
+		RootDir:                   `D:\Share`,
+		Port:                      7010,
+		TrayIdleAutoPauseDisabled: true,
+		TrayIdleMinutes:           30,
+	}
+	if err := SavePreferences(cfgPath, want); err != nil {
+		t.Fatalf("SavePreferences: %v", err)
+	}
+	got := LoadPreferences(cfgPath)
+	if !got.TrayIdleAutoPauseDisabled || got.TrayIdleMinutes != 30 {
+		t.Fatalf("round-trip tray idle mismatch: %+v", got)
+	}
+	if err := UpdatePreferences(cfgPath, func(p *Preferences) {
+		p.ApplyWindowState(WindowState{Width: 1360, Height: 840})
+	}); err != nil {
+		t.Fatalf("UpdatePreferences ApplyWindowState: %v", err)
+	}
+	afterWin := LoadPreferences(cfgPath)
+	if !afterWin.TrayIdleAutoPauseDisabled || afterWin.TrayIdleMinutes != 30 {
+		t.Fatalf("ApplyWindowState erased tray idle settings: %+v", afterWin)
 	}
 }

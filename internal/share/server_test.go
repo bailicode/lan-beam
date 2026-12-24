@@ -207,6 +207,7 @@ func TestRawUploadAndAbortCleanup(t *testing.T) {
 
 	// Simulated mid-stream read error directly against handler should delete half-written file
 	abortReq := httptest.NewRequest(http.MethodPut, "/api/upload/raw?name=broken.bin&sender=PC", &failingReader{prefix: []byte("partial-data")})
+	abortReq.RemoteAddr = "127.0.0.1:50000"
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, abortReq)
 	if rec.Code != http.StatusBadRequest {
@@ -703,11 +704,11 @@ func TestQRCacheAndStoreMemoryHygieneAndSmallPreview(t *testing.T) {
 	srv, ts, root := newTestServer(t, Options{})
 
 	// QR cache returns valid, identical SVG and populates cache.
-	svg1, err := srv.cachedQRSVG("http://192.168.1.5:7000")
+	svg1, err := srv.cachedQRSVG("http://192.168.1.5:7010")
 	if err != nil || !strings.HasPrefix(svg1, "<svg") || !strings.HasSuffix(svg1, "</svg>") {
 		t.Fatalf("cachedQRSVG first call invalid: err=%v len=%d", err, len(svg1))
 	}
-	svg2, err := srv.cachedQRSVG("http://192.168.1.5:7000")
+	svg2, err := srv.cachedQRSVG("http://192.168.1.5:7010")
 	if err != nil || svg2 != svg1 {
 		t.Fatalf("cachedQRSVG second call mismatch: err=%v", err)
 	}
@@ -752,5 +753,26 @@ func TestQRCacheAndStoreMemoryHygieneAndSmallPreview(t *testing.T) {
 	}
 	if payload["content"] != sample || payload["truncated"] != false {
 		t.Fatalf("unexpected tiny preview payload: %+v", payload)
+	}
+}
+
+func TestServerRejectsNonLANClientIPs(t *testing.T) {
+	srv, _, _ := newTestServer(t, Options{})
+	h := srv.Handler()
+	for _, remote := range []string{"8.8.8.8:44444", "1.1.1.1:55555", "198.18.0.2:12345", "100.64.0.9:12345", "[2001:4860:4860::8888]:12345"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("remote %s GET /api/info = %d, want 403", remote, rec.Code)
+		}
+	}
+	reqLAN := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	reqLAN.RemoteAddr = "192.168.1.22:44444"
+	recLAN := httptest.NewRecorder()
+	h.ServeHTTP(recLAN, reqLAN)
+	if recLAN.Code != http.StatusOK {
+		t.Fatalf("RFC1918 LAN GET /api/info = %d, want 200", recLAN.Code)
 	}
 }

@@ -82,7 +82,7 @@ func main() {
 
 // --- winver ---
 
-var semverCoreRe = regexp.MustCompile(`^(?:pre-)?v?(\d+)\.(\d+)\.(\d+)`)
+var semverCoreRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
 
 func normalizeWinVersion(raw string) (string, error) {
 	m := semverCoreRe.FindStringSubmatch(strings.TrimSpace(raw))
@@ -840,6 +840,7 @@ func cmdNotes(args []string) error {
 	outBody := fs.String("out-body", "release-notes.md", "Output Markdown file path")
 	outSums := fs.String("out-sums", filepath.Join("dist", "SHA256SUMS.txt"), "Output SHA256SUMS.txt path")
 	introFile := fs.String("intro", "", "Optional Markdown intro file prepended before Download section")
+	changelogFile := fs.String("changelog", "", "Optional CHANGELOG.md file; extracts matching version (or [Unreleased] fallback) into Release notes")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -854,7 +855,15 @@ func cmdNotes(args []string) error {
 		}
 		introText = string(rawIntro)
 	}
-	body, sums, err := generateReleaseNotesWithIntro(*dir, *ver, *tag, *repo, introText)
+	var changelogText string
+	if strings.TrimSpace(*changelogFile) != "" {
+		rawChangelog, err := os.ReadFile(*changelogFile)
+		if err != nil {
+			return fmt.Errorf("read changelog file: %w", err)
+		}
+		changelogText = string(rawChangelog)
+	}
+	body, sums, err := generateReleaseNotesWithOptions(*dir, *ver, *tag, *repo, introText, changelogText)
 	if err != nil {
 		return err
 	}
@@ -870,16 +879,145 @@ func cmdNotes(args []string) error {
 	return os.WriteFile(*outSums, []byte(sums), 0o644)
 }
 
+var (
+	htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+	multiBlankRe  = regexp.MustCompile(`\n{3,}`)
+)
+
+func extractChangelogSection(changelogMD, rawVersion string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(changelogMD), "\r\n", "\n")
+	if normalized == "" {
+		return ""
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(rawVersion), "v")
+	lines := strings.Split(normalized, "\n")
+
+	var (
+		inSection     bool
+		curKind       string // "exact" | "unreleased" | ""
+		curBuf        []string
+		exactBody     string
+		hasExact      bool
+		unreleased    string
+		hasUnreleased bool
+	)
+	flush := func() {
+		if !inSection {
+			return
+		}
+		body := strings.Join(curBuf, "\n")
+		switch curKind {
+		case "exact":
+			exactBody = body
+			hasExact = true
+		case "unreleased":
+			unreleased = body
+			hasUnreleased = true
+		}
+		inSection = false
+		curKind = ""
+		curBuf = nil
+	}
+
+	for _, line := range lines {
+		if strings.HasPrefix(line, "## ") && !strings.HasPrefix(line, "### ") {
+			flush()
+			heading := strings.TrimSpace(strings.TrimPrefix(line, "## "))
+			token := heading
+			if idx := strings.Index(token, " - "); idx >= 0 {
+				token = token[:idx]
+			}
+			if fields := strings.Fields(token); len(fields) > 0 {
+				token = fields[0]
+			}
+			token = strings.Trim(token, "[]")
+			inSection = true
+			if strings.EqualFold(token, "unreleased") {
+				curKind = "unreleased"
+			} else if ver != "" && strings.EqualFold(strings.TrimPrefix(token, "v"), ver) {
+				curKind = "exact"
+			}
+			continue
+		}
+		if inSection {
+			curBuf = append(curBuf, line)
+		}
+	}
+	flush()
+
+	if hasExact {
+		return cleanChangelogBody(exactBody)
+	}
+	if hasUnreleased {
+		return cleanChangelogBody(unreleased)
+	}
+	return ""
+}
+
+func cleanChangelogBody(raw string) string {
+	stripped := htmlCommentRe.ReplaceAllString(raw, "")
+	lines := strings.Split(stripped, "\n")
+
+	type block struct {
+		header string
+		body   []string
+	}
+	var blocks []block
+	cur := block{}
+	hasContent := func(ls []string) bool {
+		for _, l := range ls {
+			if strings.TrimSpace(l) != "" {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, line := range lines {
+		if strings.HasPrefix(line, "### ") {
+			if cur.header != "" || hasContent(cur.body) {
+				blocks = append(blocks, cur)
+			}
+			cur = block{header: strings.TrimRight(line, " \t")}
+			continue
+		}
+		cur.body = append(cur.body, strings.TrimRight(line, " \t"))
+	}
+	if cur.header != "" || hasContent(cur.body) {
+		blocks = append(blocks, cur)
+	}
+
+	var kept []string
+	for _, b := range blocks {
+		if !hasContent(b.body) {
+			continue
+		}
+		bodyText := strings.TrimSpace(strings.Join(b.body, "\n"))
+		if b.header != "" {
+			kept = append(kept, b.header+"\n"+bodyText)
+		} else {
+			kept = append(kept, bodyText)
+		}
+	}
+	out := strings.Join(kept, "\n\n")
+	out = multiBlankRe.ReplaceAllString(out, "\n\n")
+	return strings.TrimSpace(out)
+}
+
 func generateReleaseNotes(dir, rawVersion, rawTag, repo string) (markdown string, sumsTxt string, err error) {
-	return generateReleaseNotesWithIntro(dir, rawVersion, rawTag, repo, "")
+	return generateReleaseNotesWithOptions(dir, rawVersion, rawTag, repo, "", "")
 }
 
 func generateReleaseNotesWithIntro(dir, rawVersion, rawTag, repo, introMarkdown string) (markdown string, sumsTxt string, err error) {
+	return generateReleaseNotesWithOptions(dir, rawVersion, rawTag, repo, introMarkdown, "")
+}
+
+func generateReleaseNotesWithOptions(dir, rawVersion, rawTag, repo, introMarkdown, changelogMarkdown string) (markdown string, sumsTxt string, err error) {
 	ver := strings.TrimPrefix(strings.TrimSpace(rawVersion), "v")
 	tag := strings.TrimSpace(rawTag)
 	if tag == "" {
 		tag = "v" + ver
-	} else if !strings.HasPrefix(tag, "v") && !strings.HasPrefix(tag, "pre-") {
+	} else if !strings.HasPrefix(tag, "v") {
 		tag = "v" + tag
 	}
 	repo = strings.Trim(strings.TrimSpace(repo), "/")
@@ -948,6 +1086,11 @@ func generateReleaseNotesWithIntro(dir, rawVersion, rawTag, repo, introMarkdown 
 	var md strings.Builder
 	if trimmed := strings.TrimSpace(introMarkdown); trimmed != "" {
 		md.WriteString(trimmed)
+		md.WriteString("\n\n")
+	}
+	if changes := extractChangelogSection(changelogMarkdown, ver); changes != "" {
+		md.WriteString("## 本次更新\n\n")
+		md.WriteString(changes)
 		md.WriteString("\n\n")
 	}
 	md.WriteString("## Download\n\n")

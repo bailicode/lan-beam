@@ -42,6 +42,8 @@
     lastTransferRenderAt: 0,
     transferRenderTimer: null,
     lastHostQRUrl: '',
+    composerSensitive: false,
+    revealedSensitiveIds: new Set(),
   };
 
   // ---- Helpers ----
@@ -114,7 +116,7 @@
     setTimeout(() => node.remove(), 2600);
   }
 
-  async function copyText(text) {
+  async function copyText(text, successMsg = '已复制到剪贴板') {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -128,7 +130,7 @@
         document.execCommand('copy');
         ta.remove();
       }
-      toast('已复制到剪贴板', 'success');
+      toast(successMsg, 'success');
     } catch {
       toast('复制失败，请手动选择复制', 'error');
     }
@@ -512,6 +514,7 @@
 
     es.addEventListener('message.cleared', () => {
       state.messages = [];
+      state.revealedSensitiveIds.clear();
       renderMessages(false);
     });
 
@@ -541,6 +544,8 @@
       if (isHost && state.hostStatus) {
         if (typeof data.paused === 'boolean') state.hostStatus.paused = data.paused;
         if (typeof data.dirPaused === 'boolean') state.hostStatus.dirPaused = data.dirPaused;
+        if (typeof data.trayIdleAutoPause === 'boolean') state.hostStatus.trayIdleAutoPause = data.trayIdleAutoPause;
+        if (typeof data.trayIdleMinutes === 'number' && data.trayIdleMinutes > 0) state.hostStatus.trayIdleMinutes = data.trayIdleMinutes;
         renderHostStatus(state.hostStatus);
       } else if (state.info) {
         applyModeUI(state.info);
@@ -671,14 +676,74 @@
     );
   }
 
+  function analyzeMessageText(msg) {
+    if (!msg || !msg.text) {
+      return { sensitive: false, fullMask: false, maskedText: '', reasons: [] };
+    }
+    const helper = window.LanBeamSensitive;
+    if (helper && typeof helper.maskSensitiveText === 'function') {
+      return helper.maskSensitiveText(msg.text, !!msg.sensitive);
+    }
+    if (msg.sensitive) {
+      return { sensitive: true, fullMask: true, maskedText: '********', reasons: ['manual'] };
+    }
+    return { sensitive: false, fullMask: false, maskedText: msg.text, reasons: [] };
+  }
+
+  function renderMessageTextNode(pNode, msg, sec, revealed) {
+    pNode.innerHTML = '';
+    if (sec && sec.sensitive && !revealed) {
+      pNode.classList.add('msg-text-masked');
+      pNode.textContent = sec.maskedText;
+      return;
+    }
+    pNode.classList.remove('msg-text-masked');
+    pNode.appendChild(buildLinkifiedNodes(msg.text));
+  }
+
+  function setComposerSensitive(active) {
+    state.composerSensitive = !!active;
+    const btn = $('btn-toggle-sensitive');
+    if (!btn) return;
+    btn.classList.toggle('active', state.composerSensitive);
+    btn.setAttribute('aria-pressed', state.composerSensitive ? 'true' : 'false');
+  }
+
   function createMessageCard(msg, ro) {
+    const sec = msg.text ? analyzeMessageText(msg) : { sensitive: false, fullMask: false, maskedText: '', reasons: [] };
+    const isSensitive = !!sec.sensitive;
+    let revealed = isSensitive && state.revealedSensitiveIds.has(msg.id);
+
     const actions = el('div', { className: 'msg-actions' });
+    let textNode = null;
     if (msg.text) {
+      textNode = el('p', { className: 'msg-text' });
+      renderMessageTextNode(textNode, msg, sec, revealed);
+
+      if (isSensitive) {
+        const revealBtn = el('button', {
+          className: 'btn btn-xs btn-ghost',
+          title: revealed ? '重新隐藏敏感内容' : '临时显示原文',
+          textContent: revealed ? '隐藏' : '显示',
+          'aria-pressed': revealed ? 'true' : 'false',
+          onClick: () => {
+            revealed = !revealed;
+            if (revealed) state.revealedSensitiveIds.add(msg.id);
+            else state.revealedSensitiveIds.delete(msg.id);
+            renderMessageTextNode(textNode, msg, sec, revealed);
+            revealBtn.textContent = revealed ? '隐藏' : '显示';
+            revealBtn.title = revealed ? '重新隐藏敏感内容' : '临时显示原文';
+            revealBtn.setAttribute('aria-pressed', revealed ? 'true' : 'false');
+          },
+        });
+        actions.appendChild(revealBtn);
+      }
+
       actions.appendChild(el('button', {
         className: 'btn btn-xs btn-ghost',
-        title: '复制文字',
+        title: isSensitive ? '复制完整原文' : '复制文字',
         textContent: '复制',
-        onClick: () => copyText(msg.text),
+        onClick: () => copyText(msg.text, isSensitive ? '已复制完整原文到剪贴板' : '已复制到剪贴板'),
       }));
     }
     if (!ro) {
@@ -690,20 +755,26 @@
       }));
     }
 
+    const metaLeft = el('div', { className: 'msg-meta-left' },
+      el('span', { className: 'msg-sender', textContent: msg.sender || 'Anonymous' }),
+      el('span', { className: 'msg-time', textContent: formatTime(msg.createdAt) }),
+    );
+    if (isSensitive) {
+      metaLeft.appendChild(el('span', {
+        className: 'badge badge-secret',
+        textContent: msg.sensitive ? '🔒 密文' : '🔒 敏感信息',
+      }));
+    }
+
     const card = el('article', { className: 'msg-card', 'data-msg-id': msg.id || '' },
       el('div', { className: 'msg-meta' },
-        el('div', { className: 'msg-meta-left' },
-          el('span', { className: 'msg-sender', textContent: msg.sender || 'Anonymous' }),
-          el('span', { className: 'msg-time', textContent: formatTime(msg.createdAt) }),
-        ),
+        metaLeft,
         actions,
       ),
     );
 
-    if (msg.text) {
-      const p = el('p', { className: 'msg-text' });
-      p.appendChild(buildLinkifiedNodes(msg.text));
-      card.appendChild(p);
+    if (textNode) {
+      card.appendChild(textNode);
     }
 
     if (msg.attachments && msg.attachments.length > 0) {
@@ -733,6 +804,7 @@
   }
 
   function removeMessageCard(id) {
+    state.revealedSensitiveIds.delete(id);
     const list = $('messages-list');
     const card = list.querySelector(`article[data-msg-id="${CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"')}"]`);
     if (card) card.remove();
@@ -885,9 +957,10 @@
       await apiFetch('/api/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, sender: state.deviceName }),
+        body: JSON.stringify({ text, sender: state.deviceName, sensitive: state.composerSensitive }),
       });
       input.value = '';
+      setComposerSensitive(false);
       autoResizeTextarea();
       // Scroll to bottom on own message
       setTimeout(() => {
@@ -1687,15 +1760,30 @@
     }
   }
 
+  function setHostSettingsPinVisible(visible) {
+    const input = $('hs-pin');
+    const btn = $('hs-pin-toggle-btn');
+    if (input) input.type = visible ? 'text' : 'password';
+    if (btn) {
+      btn.textContent = visible ? '隐藏' : '显示';
+      btn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+    }
+  }
+
   function openHostSettingsModal() {
     const st = state.hostStatus;
     if (!st) return;
     $('hs-port').value = String(st.port || 7010);
     $('hs-inbox').value = st.inboxDir || '';
     $('hs-pin').value = st.pin || '';
+    setHostSettingsPinVisible(false);
     $('hs-readonly').checked = !!st.readOnly;
     $('hs-allow-delete').checked = !!st.allowDelete;
     $('hs-persist').checked = !!st.persist;
+    const idleEnabled = st.trayIdleAutoPause !== false;
+    $('hs-tray-idle-auto-pause').checked = idleEnabled;
+    $('hs-tray-idle-minutes').value = String(st.trayIdleMinutes || 10);
+    $('hs-tray-idle-minutes').disabled = !idleEnabled;
     $('host-settings-modal').classList.remove('hidden');
   }
 
@@ -2065,12 +2153,27 @@
       });
     });
     $('host-settings-btn').addEventListener('click', openHostSettingsModal);
+    $('hs-pin-toggle-btn').addEventListener('click', () => {
+      setHostSettingsPinVisible($('hs-pin').type === 'password');
+    });
+    $('btn-toggle-sensitive').addEventListener('click', () => {
+      setComposerSensitive(!state.composerSensitive);
+    });
+    $('hs-tray-idle-auto-pause').addEventListener('change', (ev) => {
+      $('hs-tray-idle-minutes').disabled = !ev.target.checked;
+    });
     $('host-settings-form').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const prevRoot = state.hostStatus ? state.hostStatus.rootDir : '';
       const portNum = parseInt($('hs-port').value, 10);
       if (Number.isNaN(portNum) || portNum < 0 || portNum > 65535) {
         toast('端口范围须为 0~65535', 'error');
+        return;
+      }
+      const trayIdleAutoPause = $('hs-tray-idle-auto-pause').checked;
+      const trayIdleMinutes = parseInt($('hs-tray-idle-minutes').value, 10);
+      if (Number.isNaN(trayIdleMinutes) || trayIdleMinutes < 1 || trayIdleMinutes > 1440) {
+        toast('空闲暂停时长须为 1~1440 分钟', 'error');
         return;
       }
       const patch = {
@@ -2080,6 +2183,8 @@
         readOnly: $('hs-readonly').checked,
         allowDelete: $('hs-allow-delete').checked,
         persist: $('hs-persist').checked,
+        trayIdleAutoPause,
+        trayIdleMinutes,
       };
       try {
         const res = await apiFetch('/api/host/config', {
@@ -2087,6 +2192,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(patch),
         });
+        setHostSettingsPinVisible(false);
         $('host-settings-modal').classList.add('hidden');
         if (res.portChanged && res.bootstrapUrl) {
           toast(`已切换至新端口 ${res.status.port}，正在跳转...`, 'success');
@@ -2339,6 +2445,7 @@
         else {
           $(id).classList.add('hidden');
           if (id === 'preview-modal') releasePreviewMedia();
+          if (id === 'host-settings-modal') setHostSettingsPinVisible(false);
         }
       });
     });
@@ -2356,6 +2463,7 @@
         } else if (!$('host-access-modal').classList.contains('hidden')) {
           $('host-access-modal').classList.add('hidden');
         } else if (!$('host-settings-modal').classList.contains('hidden')) {
+          setHostSettingsPinVisible(false);
           $('host-settings-modal').classList.add('hidden');
         }
       }

@@ -323,10 +323,22 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /", fileServer)
 	}
 
+	var handler http.Handler = withLANOnlyGuard(mux)
 	if s.opts.Debug {
-		return withAccessLog(mux)
+		handler = withAccessLog(handler)
 	}
-	return mux
+	return handler
+}
+
+// withLANOnlyGuard blocks any HTTP client outside loopback/RFC1918/ULA/link-local LAN subnets.
+func withLANOnlyGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !IsAllowedLANClientRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "forbidden: LAN access only")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 type statusResponseWriter struct {
@@ -597,11 +609,13 @@ func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var text, sender string
+	var sensitive bool
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") {
 		var req struct {
-			Text   string `json:"text"`
-			Sender string `json:"sender"`
+			Text      string `json:"text"`
+			Sender    string `json:"sender"`
+			Sensitive bool   `json:"sensitive"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid json body")
@@ -609,6 +623,7 @@ func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		text = req.Text
 		sender = strings.TrimSpace(req.Sender)
+		sensitive = req.Sensitive
 	} else {
 		// Allow `curl -d "hello from curl" http://ip:port/api/messages`
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
@@ -618,6 +633,8 @@ func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		text = string(raw)
 		sender = strings.TrimSpace(r.URL.Query().Get("sender"))
+		qSens := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sensitive")))
+		sensitive = qSens == "1" || qSens == "true" || qSens == "yes"
 	}
 
 	if strings.TrimSpace(text) == "" {
@@ -628,10 +645,11 @@ func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 		sender = "Anonymous"
 	}
 	msg, err := s.store.Add(Message{
-		Type:     "text",
-		Sender:   sender,
-		SenderIP: clientIP(r),
-		Text:     text,
+		Type:      "text",
+		Sender:    sender,
+		SenderIP:  clientIP(r),
+		Text:      text,
+		Sensitive: sensitive,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())

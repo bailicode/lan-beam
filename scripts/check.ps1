@@ -18,6 +18,8 @@ if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
 Write-Host "==> [3/4] Frontend & boundary check" -ForegroundColor Cyan
 $node = Get-Command node -ErrorAction SilentlyContinue
 if ($node) {
+    & $node.Source --check "internal/share/web/sensitive.js"
+    if ($LASTEXITCODE -ne 0) { throw "frontend sensitive.js syntax check failed" }
     & $node.Source --check "internal/share/web/app.js"
     if ($LASTEXITCODE -ne 0) { throw "frontend JS syntax check failed" }
 } else {
@@ -36,6 +38,17 @@ if (Test-Path $managerPath) {
         Write-Host "ERROR: internal/share/manager.go must keep ReadTimeout: 0 and WriteTimeout: 0 for large transfers/SSE" -ForegroundColor Red
         exit 1
     }
+}
+
+$configGo = Get-Content -Raw "internal/share/config.go"
+if ($configGo -notmatch 'const\s+DefaultPort\s*=\s*7010' -or $configGo -notmatch 'const\s+DefaultHost\s*=\s*"lan"') {
+    Write-Host 'ERROR: internal/share/config.go must keep DefaultPort = 7010 and DefaultHost = "lan"' -ForegroundColor Red
+    exit 1
+}
+$mainGo = Get-Content -Raw "main.go"
+if ($configGo -match '"0\.0\.0\.0"' -or $mainGo -match '"0\.0\.0\.0"') {
+    Write-Host 'ERROR: security red-line violated: wildcard bind "0.0.0.0" must not appear in config.go or main.go' -ForegroundColor Red
+    exit 1
 }
 
 Write-Host "==> [4/4] Unit & integration tests" -ForegroundColor Cyan

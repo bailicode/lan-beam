@@ -147,6 +147,7 @@
             <button id="btn-pick-files" class="tool-btn" title="选择任意文件或软件安装包">📎 文件</button>
             <button id="btn-pick-images" class="tool-btn" title="选择或拍摄图片">🖼 图片</button>
             <button id="btn-pick-folder" class="tool-btn" title="选择并上传整个目录">📁 文件夹</button>
+            <button id="btn-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false" title="开启后本条消息将以 **** 隐藏显示，复制仍保留完整原文">🔒 密文</button>
             <span class="composer-hint hide-xs">Ctrl+V 贴截图 · Enter 发送 · Shift+Enter 换行</span>
           </div>
           <div class="composer-input-row">
@@ -378,7 +379,10 @@
         </label>
         <label class="field">
           <span>访问口令 PIN（留空则免密直连）</span>
-          <input id="hs-pin" type="text" autocomplete="off" placeholder="留空不设口令" />
+          <div class="pin-input-wrap">
+            <input id="hs-pin" type="password" autocomplete="new-password" placeholder="留空不设口令" />
+            <button id="hs-pin-toggle-btn" type="button" class="btn btn-xs btn-secondary" aria-pressed="false" aria-label="显示或隐藏口令">显示</button>
+          </div>
         </label>
         <label class="check-field">
           <input id="hs-readonly" type="checkbox" />
@@ -392,6 +396,16 @@
           <input id="hs-persist" type="checkbox" />
           <span>持久化实时消息历史到 .lanbeam/history.json</span>
         </label>
+        <div class="tray-idle-setting">
+          <label class="check-field">
+            <input id="hs-tray-idle-auto-pause" type="checkbox" checked />
+            <span>关窗进托盘后，空闲自动暂停全部共享</span>
+          </label>
+          <label class="field tray-idle-minutes-field">
+            <span>空闲超时时长（分钟，1~1440，默认 10）</span>
+            <input id="hs-tray-idle-minutes" type="number" min="1" max="1440" value="10" required />
+          </label>
+        </div>
         <div class="dialog-footer">
           <button type="button" class="btn btn-secondary btn-sm" data-close-modal="host-settings-modal">取消</button>
           <button type="submit" class="btn btn-primary btn-sm">保存并生效</button>
@@ -460,6 +474,7 @@
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
+  <script src="sensitive.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1645,6 +1646,122 @@ func TestEmbeddedWebUIPerformanceGuardrails(t *testing.T) {
 	} {
 		if !strings.Contains(appJS, needle) {
 			t.Errorf("embedded app.js missing performance guardrail %q", needle)
+		}
+	}
+}
+
+func TestManagerDefaultBindRedLineAndPublicIPGuard(t *testing.T) {
+	dir := t.TempDir()
+	m, err := NewManager(Options{
+		RootDir: dir,
+		Host:    DefaultHost,
+		Port:    0,
+	}, true, HostActions{
+		DiagnoseFirewall: func(_ string, _ int) FirewallReport {
+			return FirewallReport{Blocked: false}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager(lan): %v", err)
+	}
+	st, err := m.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Manager.Start(lan): %v", err)
+	}
+	defer m.Close()
+
+	if len(st.BoundIPs) == 0 {
+		t.Fatal("expected at least one bound IP")
+	}
+	for _, ipStr := range st.BoundIPs {
+		ip := net.ParseIP(ipStr)
+		if ip == nil || ip.IsUnspecified() || (!ip.IsLoopback() && !isPrivateLANIP(ip)) {
+			t.Fatalf("red-line violated: bound non-LAN/wildcard IP %q", ipStr)
+		}
+	}
+
+	h := m.Handler()
+
+	// Reject wildcard and public host changes via /api/host/config.
+	for _, badHost := range []string{"0.0.0.0", "::", "*", "8.8.8.8", "100.64.1.2"} {
+		body := `{"host":"` + badHost + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/host/config", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:57001"
+		req.Header.Set("X-LanBeam-Host-Token", m.HostToken())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("/api/host/config host=%q returned %d, want 400 (body=%s)", badHost, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Reject public client source IPs across root, /api/info, and /api/host/status.
+	for _, target := range []string{"/", "/api/info", "/api/host/status"} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = "8.8.8.8:57002"
+		req.Header.Set("X-LanBeam-Host-Token", m.HostToken())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("public client GET %s returned %d, want 403", target, rec.Code)
+		}
+	}
+
+	// RefreshNetwork preserves valid private/loopback bound IPs only.
+	refreshed := m.RefreshNetwork()
+	if len(refreshed.BoundIPs) == 0 {
+		t.Fatal("expected bound IPs after RefreshNetwork")
+	}
+	for _, ipStr := range refreshed.BoundIPs {
+		ip := net.ParseIP(ipStr)
+		if ip == nil || ip.IsUnspecified() || (!ip.IsLoopback() && !isPrivateLANIP(ip)) {
+			t.Fatalf("red-line violated after RefreshNetwork: bound %q", ipStr)
+		}
+	}
+}
+
+func TestEmbeddedWebUISettingsPinMaskedGuardrail(t *testing.T) {
+	htmlBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(htmlBytes)
+	if strings.Contains(html, `id="hs-pin" type="text"`) {
+		t.Fatal(`#hs-pin must not use type="text" (PIN must be masked by default)`)
+	}
+	if !strings.Contains(html, `id="hs-pin" type="password"`) {
+		t.Fatal(`#hs-pin must use type="password"`)
+	}
+	if !strings.Contains(html, `id="hs-pin-toggle-btn"`) {
+		t.Fatal(`#hs-pin-toggle-btn missing from embedded index.html`)
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	if !strings.Contains(string(appBytes), `setHostSettingsPinVisible(false)`) {
+		t.Fatal(`embedded app.js must reset PIN visibility to masked via setHostSettingsPinVisible(false)`)
+	}
+}
+
+func TestEmbeddedWebUIMobileTopbarGuardrails(t *testing.T) {
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, needle := range []string{
+		`#device-name-label`,
+		`text-overflow: ellipsis;`,
+		`#peers-btn, #qr-btn, #theme-btn, #about-btn, #logout-btn { flex-shrink: 0; }`,
+		`@media (max-width: 780px)`,
+		`@media (max-width: 640px)`,
+		`@media (max-width: 360px)`,
+		`.brand-title { display: none; }`,
+	} {
+		if !strings.Contains(css, needle) {
+			t.Errorf("embedded style.css missing mobile topbar guardrail %q", needle)
 		}
 	}
 }

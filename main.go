@@ -20,7 +20,7 @@ import (
 
 const appName = "LanBeam"
 
-var appVersion = "0.1.0-pre"
+var appVersion = "0.1.0-pre.1"
 
 type cliConfig struct {
 	opts             share.Options
@@ -28,6 +28,7 @@ type cliConfig struct {
 	cliMode          bool
 	startInTray      bool
 	portable         bool
+	noDeelevate      bool
 	noSingleInstance bool
 	showVersion      bool
 	showHelp         bool
@@ -46,6 +47,7 @@ var boolFlagNames = map[string]bool{
 	"cli":                true,
 	"tray":               true,
 	"portable":           true,
+	"no-deelevate":       true,
 	"no-single-instance": true,
 	"debug":              true,
 	"d":                  true,
@@ -89,7 +91,7 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 
 	fs.IntVar(&cfg.opts.Port, "port", share.DefaultPort, "监听端口（被占用自动顺延，连续 3 次仍占用则随机分配，0 为随机端口）")
 	fs.IntVar(&cfg.opts.Port, "p", share.DefaultPort, "监听端口（同 --port）")
-	fs.StringVar(&cfg.opts.Host, "host", "0.0.0.0", "绑定监听地址")
+	fs.StringVar(&cfg.opts.Host, "host", share.DefaultHost, "绑定监听地址（默认 lan：自动绑定本机局域网私有 IP 与 127.0.0.1，严禁通配或公网地址）")
 	fs.StringVar(&cfg.opts.InboxDir, "inbox", "received", "实时流上传文件保存子目录（设为 . 表示存根目录）")
 	fs.StringVar(&cfg.opts.PIN, "pin", "", "可选访问口令（留空则免密直连）")
 	fs.BoolVar(&cfg.opts.ReadOnly, "readonly", false, "只读模式（禁止发消息、上传、新建目录与删除）")
@@ -103,6 +105,7 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.cliMode, "cli", false, "以纯命令行模式运行（不打开桌面窗口或托盘）")
 	fs.BoolVar(&cfg.startInTray, "tray", false, "桌面模式下启动后直接驻留系统托盘")
 	fs.BoolVar(&cfg.portable, "portable", false, "便携模式：将配置与缓存保存在程序同级 data/ 目录")
+	fs.BoolVar(&cfg.noDeelevate, "no-deelevate", false, "禁用桌面端管理员权限自动降权重启")
 	fs.BoolVar(&cfg.noSingleInstance, "no-single-instance", false, "禁用桌面单实例互斥检查")
 	fs.BoolVar(&cfg.opts.Debug, "debug", false, "打印 HTTP 访问日志")
 	fs.BoolVar(&cfg.opts.Debug, "d", false, "打印 HTTP 访问日志（同 --debug）")
@@ -159,7 +162,9 @@ func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
 		opts.RootDir = desktop.ResolveFallbackRootDir(prefs.RootDir)
 	}
 	if !cfg.explicit["port"] && prefs.Port > 0 && prefs.Port <= 65535 {
-		opts.Port = prefs.Port
+		if !(prefs.ConfigVersion < desktop.CurrentConfigVersion && prefs.Port == desktop.LegacyDefaultPort) {
+			opts.Port = prefs.Port
+		}
 	}
 	if !cfg.explicit["inbox"] && prefs.InboxDir != "" {
 		opts.InboxDir = prefs.InboxDir
@@ -178,6 +183,12 @@ func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
 	}
 	if !cfg.explicit["persist"] && prefs.Persist {
 		opts.Persist = true
+	}
+	if prefs.TrayIdleAutoPauseDisabled {
+		opts.TrayIdleAutoPauseDisabled = true
+	}
+	if prefs.TrayIdleMinutes >= share.MinTrayIdlePauseMinutes && prefs.TrayIdleMinutes <= share.MaxTrayIdlePauseMinutes {
+		opts.TrayIdleMinutes = prefs.TrayIdleMinutes
 	}
 	if !cfg.explicit["title"] && prefs.Title != "" && prefs.Title != "百里工具箱-共享" {
 		opts.Title = prefs.Title
@@ -220,6 +231,9 @@ func main() {
 }
 
 func runDesktop(cfg cliConfig) {
+	if desktop.EnsureStandardUserForDesktop(cfg.noDeelevate, os.Args[1:]) {
+		return
+	}
 	if !cfg.noSingleInstance && !cfg.explicit["port"] {
 		guard, alreadyRunning := desktop.AcquireSingleInstance()
 		if alreadyRunning {
@@ -231,6 +245,16 @@ func runDesktop(cfg cliConfig) {
 	storage := desktop.ResolveStoragePaths(cfg.portable)
 	prefsPath := storage.PrefsPath
 	prefs := desktop.LoadPreferences(prefsPath)
+	if !cfg.explicit["port"] && prefs.ConfigVersion < desktop.CurrentConfigVersion && prefs.Port == desktop.LegacyDefaultPort {
+		_ = desktop.UpdatePreferences(prefsPath, func(p *desktop.Preferences) {
+			if p.ConfigVersion < desktop.CurrentConfigVersion && p.Port == desktop.LegacyDefaultPort {
+				p.Port = share.DefaultPort
+				p.ConfigVersion = desktop.CurrentConfigVersion
+			}
+		})
+		prefs.Port = share.DefaultPort
+		prefs.ConfigVersion = desktop.CurrentConfigVersion
+	}
 	opts := mergeDesktopPrefs(cfg, prefs)
 
 	actions := share.HostActions{
@@ -245,6 +269,8 @@ func runDesktop(cfg cliConfig) {
 
 	mgr, err := share.NewManager(opts, true, actions)
 	if err != nil {
+		desktop.AttachParentConsole()
+		fmt.Fprintf(os.Stderr, "lanbeam init error: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -253,6 +279,8 @@ func runDesktop(cfg cliConfig) {
 
 	st, err := mgr.Start(ctx)
 	if err != nil {
+		desktop.AttachParentConsole()
+		fmt.Fprintf(os.Stderr, "lanbeam start error: %v\n", err)
 		os.Exit(1)
 	}
 	defer mgr.Close()
@@ -287,19 +315,21 @@ func runCLI(cfg cliConfig) {
 	}
 	norm := srv.Options()
 
-	ln, actualPort, err := share.ListenWithFallback(norm.Host, norm.Port, share.DefaultPortFallbackAttempts)
+	res, err := share.ListenLANWithFallback(norm.Host, norm.Port, share.DefaultPortFallbackAttempts, norm.Host == share.DefaultHost)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "lanbeam listen error: %v\n", err)
 		os.Exit(1)
 	}
+	actualPort := res.Port
+	ln := res.Listener()
 	if norm.Port != 0 && actualPort != norm.Port {
 		fmt.Printf("提示: 端口 %d 已被占用，已自动切换至端口 %d\n", norm.Port, actualPort)
 	}
 
-	urls := share.DiscoverLANAddresses(actualPort)
+	urls := res.URLs
 	primaryURL := urls[0].URL
 
-	printBanner(norm, actualPort, urls)
+	printBanner(norm, actualPort, urls, res.BoundAddrs(), res.HasLoopback())
 	fw := handleFirewallCheck(norm.Host, actualPort, cfg.allowFirewall)
 	srv.SetFirewallReport(fw)
 
@@ -325,7 +355,7 @@ func runCLI(cfg cliConfig) {
 	fmt.Printf("%s 已停止。\n", appName)
 }
 
-func printBanner(opts share.Options, port int, urls []share.AddressInfo) {
+func printBanner(opts share.Options, port int, urls []share.AddressInfo, boundAddrs []string, hasLoopback bool) {
 	modes := make([]string, 0, 4)
 	if opts.ReadOnly {
 		modes = append(modes, "只读模式")
@@ -364,6 +394,9 @@ func printBanner(opts share.Options, port int, urls []share.AddressInfo) {
 	fmt.Printf("  共享目录 : %s\n", opts.RootDir)
 	fmt.Printf("  收件目录 : %s\n", inboxDisplay)
 	fmt.Printf("  运行模式 : %s\n", strings.Join(modes, " · "))
+	if len(boundAddrs) > 0 {
+		fmt.Printf("  监听绑定 : %s\n", strings.Join(boundAddrs, ", "))
+	}
 	fmt.Println("  访问地址 :")
 	for _, u := range urls {
 		tags := make([]string, 0, 2)
@@ -379,7 +412,7 @@ func printBanner(opts share.Options, port int, urls []share.AddressInfo) {
 		}
 		fmt.Printf("    %s  (%s)%s\n", u.URL, u.Interface, suffix)
 	}
-	if len(urls) > 0 && urls[0].IP != "127.0.0.1" {
+	if hasLoopback && len(urls) > 0 && urls[0].IP != "127.0.0.1" {
 		fmt.Printf("    http://127.0.0.1:%d  (本机)\n", port)
 	}
 

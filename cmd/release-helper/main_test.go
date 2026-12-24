@@ -23,8 +23,8 @@ func TestNormalizeWinVersion(t *testing.T) {
 		"v1.2.3":       "1.2.3.0",
 		"v2.0.1-rc.1":  "2.0.1.0",
 		"3.4.5-beta.2": "3.4.5.0",
-		"0.1.0-pre":    "0.1.0.0",
-		"pre-v0.1.0":   "0.1.0.0",
+		"0.1.0-pre.1":  "0.1.0.0",
+		"v0.1.0-pre.1": "0.1.0.0",
 	}
 	for in, want := range cases {
 		got, err := normalizeWinVersion(in)
@@ -32,8 +32,10 @@ func TestNormalizeWinVersion(t *testing.T) {
 			t.Fatalf("normalizeWinVersion(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
 		}
 	}
-	if _, err := normalizeWinVersion("bad"); err == nil {
-		t.Fatal("expected error for invalid version")
+	for _, bad := range []string{"bad", "pre-v0.1.0"} {
+		if _, err := normalizeWinVersion(bad); err == nil {
+			t.Fatalf("expected error for invalid version %q", bad)
+		}
 	}
 }
 
@@ -286,13 +288,13 @@ func TestGenerateReleaseNotesAndChecksums(t *testing.T) {
 	}
 }
 
-func TestGenerateReleaseNotesPreVTag(t *testing.T) {
+func TestGenerateReleaseNotesPrereleaseTag(t *testing.T) {
 	tmp := t.TempDir()
-	const ver = "0.1.0-pre"
-	const tag = "pre-v0.1.0"
+	const ver = "0.1.0-pre.1"
+	const tag = "v0.1.0-pre.1"
 	const repo = "bailicode/lan-beam"
 
-	asset := "LanBeam-0.1.0-pre-windows-x64-Setup.exe"
+	asset := "LanBeam-0.1.0-pre.1-windows-x64-Setup.exe"
 	if err := os.WriteFile(filepath.Join(tmp, asset), []byte("setup-bin"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -302,27 +304,27 @@ func TestGenerateReleaseNotesPreVTag(t *testing.T) {
 		t.Fatalf("generateReleaseNotes: %v", err)
 	}
 
-	wantLink := "https://github.com/bailicode/lan-beam/releases/download/pre-v0.1.0/LanBeam-0.1.0-pre-windows-x64-Setup.exe"
-	wantTag := "https://github.com/bailicode/lan-beam/releases/tag/pre-v0.1.0"
+	wantLink := "https://github.com/bailicode/lan-beam/releases/download/v0.1.0-pre.1/LanBeam-0.1.0-pre.1-windows-x64-Setup.exe"
+	wantTag := "https://github.com/bailicode/lan-beam/releases/tag/v0.1.0-pre.1"
 	if !strings.Contains(md, wantLink) {
-		t.Fatalf("expected pre-v download link %q in:\n%s", wantLink, md)
+		t.Fatalf("expected pre-release download link %q in:\n%s", wantLink, md)
 	}
 	if !strings.Contains(md, wantTag) {
-		t.Fatalf("expected pre-v tag link %q in:\n%s", wantTag, md)
+		t.Fatalf("expected pre-release tag link %q in:\n%s", wantTag, md)
 	}
-	if strings.Contains(md, "vpre-v0.1.0") {
-		t.Fatalf("release notes mangled pre-v tag into vpre-v0.1.0:\n%s", md)
+	if strings.Contains(md, "vv0.1.0-pre.1") {
+		t.Fatalf("release notes mangled pre-release tag into vv0.1.0-pre.1:\n%s", md)
 	}
 }
 
 func TestGenerateReleaseNotesWithIntro(t *testing.T) {
 	tmp := t.TempDir()
-	asset := "LanBeam-0.1.0-pre-windows-x64-Setup.exe"
+	asset := "LanBeam-0.1.0-pre.1-windows-x64-Setup.exe"
 	if err := os.WriteFile(filepath.Join(tmp, asset), []byte("setup-bin"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	intro := "**LanBeam** intro line\n\n## 核心亮点\n\n- Fast LAN transfer\n"
-	md, _, err := generateReleaseNotesWithIntro(tmp, "0.1.0-pre", "pre-v0.1.0", "bailicode/lan-beam", intro)
+	md, _, err := generateReleaseNotesWithIntro(tmp, "0.1.0-pre.1", "v0.1.0-pre.1", "bailicode/lan-beam", intro)
 	if err != nil {
 		t.Fatalf("generateReleaseNotesWithIntro: %v", err)
 	}
@@ -330,6 +332,89 @@ func TestGenerateReleaseNotesWithIntro(t *testing.T) {
 	dlIdx := strings.Index(md, "## Download")
 	if introIdx < 0 || dlIdx < 0 || introIdx >= dlIdx {
 		t.Fatalf("expected intro before Download section (introIdx=%d dlIdx=%d):\n%s", introIdx, dlIdx, md)
+	}
+}
+
+func TestExtractChangelogSectionAndReleaseNotes(t *testing.T) {
+	sample := `# Changelog
+
+## [Unreleased]
+
+### 问题修复
+<!-- empty placeholder -->
+
+### 新功能
+- **功能 A**：说明 A
+
+## [1.2.0] - 2026-12-24
+
+### 问题修复
+- **登录口令**：修复设置页口令明文显示
+- **文件上传**：修复特殊字符文件名报错
+
+## v0.1.0-pre.1 - 2026-12-22
+
+### 新功能
+- 预览版首发
+`
+	if got := extractChangelogSection(sample, "1.2.0"); !strings.Contains(got, "- **登录口令**：修复设置页口令明文显示") || !strings.Contains(got, "- **文件上传**：修复特殊字符文件名报错") {
+		t.Fatalf("unexpected exact [1.2.0] changelog:\n%s", got)
+	}
+	if got := extractChangelogSection(sample, "v0.1.0-pre.1"); !strings.Contains(got, "- 预览版首发") {
+		t.Fatalf("unexpected exact v0.1.0-pre.1 changelog:\n%s", got)
+	}
+
+	// Empty version section must not fall back to [Unreleased].
+	emptyVer := "## [Unreleased]\n\n### 新功能\n- 未来功能\n\n## v1.0.0 - 2026-12-20\n\n### 问题修复\n<!-- none -->\n"
+	if got := extractChangelogSection(emptyVer, "1.0.0"); got != "" {
+		t.Fatalf("expected empty exact version to stay empty, got:\n%s", got)
+	}
+
+	// Missing version falls back to [Unreleased], strips HTML comments, and prunes empty ### 问题修复.
+	fallback := extractChangelogSection(sample, "2.0.0")
+	if !strings.Contains(fallback, "### 新功能") || !strings.Contains(fallback, "- **功能 A**：说明 A") {
+		t.Fatalf("expected unreleased fallback features, got:\n%s", fallback)
+	}
+	if strings.Contains(fallback, "### 问题修复") || strings.Contains(fallback, "<!--") {
+		t.Fatalf("expected empty 问题修复 heading and HTML comment pruned, got:\n%s", fallback)
+	}
+
+	// Embedded into generated Release notes between intro and Download.
+	tmp := t.TempDir()
+	asset := "LanBeam-1.2.0-windows-x64-Setup.exe"
+	if err := os.WriteFile(filepath.Join(tmp, asset), []byte("setup-bin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	intro := "**LanBeam** intro\n\n## 核心亮点\n\n- 亮点\n"
+	md, _, err := generateReleaseNotesWithOptions(tmp, "1.2.0", "v1.2.0", "bailicode/lan-beam", intro, sample)
+	if err != nil {
+		t.Fatalf("generateReleaseNotesWithOptions: %v", err)
+	}
+	introIdx := strings.Index(md, "## 核心亮点")
+	updIdx := strings.Index(md, "## 本次更新")
+	fixIdx := strings.Index(md, "- **登录口令**：修复设置页口令明文显示")
+	dlIdx := strings.Index(md, "## Download")
+	if !(introIdx >= 0 && introIdx < updIdx && updIdx < fixIdx && fixIdx < dlIdx) {
+		t.Fatalf("unexpected section order (intro=%d upd=%d fix=%d dl=%d):\n%s", introIdx, updIdx, fixIdx, dlIdx, md)
+	}
+
+	// Validate against real repository CHANGELOG.md.
+	realRaw, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		t.Fatalf("read repo CHANGELOG.md: %v", err)
+	}
+	realPre := extractChangelogSection(string(realRaw), "0.1.0-pre.1")
+	if !strings.Contains(realPre, "Windows 极轻桌面端") {
+		t.Fatalf("real CHANGELOG.md v0.1.0-pre.1 missing expected entry:\n%s", realPre)
+	}
+	realUnreleased := extractChangelogSection(string(realRaw), "9.9.9")
+	for _, want := range []string{"Windows 桌面端文件/图片/文件夹选择无响应", "托盘空闲自动暂停共享", "敏感文本脱敏"} {
+		if !strings.Contains(string(realRaw), want) {
+			t.Fatalf("real CHANGELOG.md missing %q", want)
+		}
+	}
+	if strings.Contains(realUnreleased, "<!--") {
+		t.Fatalf("real CHANGELOG.md [Unreleased] must strip HTML comments:\n%s", realUnreleased)
 	}
 }
 
@@ -466,7 +551,6 @@ func TestReleaseWorkflowAndTemplatesGuardrails(t *testing.T) {
 	mustContain(".github/workflows/release.yml",
 		"tags:",
 		"'v*'",
-		"'pre-v*'",
 		"workflow_dispatch:",
 		"needs: [prepare, gate]",
 		"build-windows:",
@@ -482,18 +566,46 @@ func TestReleaseWorkflowAndTemplatesGuardrails(t *testing.T) {
 		"LanBeam-${VERSION}-linux-x64-Portable.tar.gz",
 		"SHA256SUMS.txt",
 		"packaging/release-intro.md",
+		"--changelog CHANGELOG.md",
 		"gh release",
 	)
+	mustContain("CHANGELOG.md",
+		"## [Unreleased]",
+		"### 问题修复",
+	)
+	if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); err == nil {
+		mustContain("AGENTS.md",
+			"CHANGELOG.md",
+			"### 问题修复",
+		)
+	}
+	wfRaw, err := os.ReadFile(filepath.Join(root, ".github/workflows/release.yml"))
+	if err != nil {
+		t.Fatalf("read .github/workflows/release.yml: %v", err)
+	}
+	if strings.Contains(string(wfRaw), "pre-v") {
+		t.Fatal(".github/workflows/release.yml must not contain deprecated pre-v tag convention")
+	}
 	mustContain("packaging/windows/installer.nsi",
 		"Unicode true",
 		"MultiUser.nsh",
 		"MUI2.nsh",
 		"MULTIUSER_INSTALLMODE_DEFAULT_CURRENTUSER",
 		"MULTIUSER_USE_PROGRAMFILES64",
+		`MUI_FINISHPAGE_RUN_FUNCTION "LaunchAppAsStandardUser"`,
+		`Function LaunchAppAsStandardUser`,
+		`$WINDIR\explorer.exe`,
 		`MUI_LANGUAGE "SimpChinese"`,
 		`MUI_LANGUAGE "English"`,
 		"LANBeamTrayWindowClass",
 	)
+	nsiRaw, err := os.ReadFile(filepath.Join(root, "packaging/windows/installer.nsi"))
+	if err != nil {
+		t.Fatalf("read packaging/windows/installer.nsi: %v", err)
+	}
+	if strings.Contains(string(nsiRaw), `!define MUI_FINISHPAGE_RUN "$INSTDIR`) {
+		t.Fatal(`packaging/windows/installer.nsi must not directly launch $INSTDIR executable from elevated finish page`)
+	}
 	mustContain("packaging/macos/Info.plist.tmpl",
 		"<string>LanBeam</string>",
 		"<string>AppIcon</string>",

@@ -28,7 +28,7 @@ Program:                              C:\Other\app.exe
 Action:                               Allow
 `
 	exe := `G:\AIDevlop\agent-vibercoding\saber\output\saber.exe`
-	rep := AnalyzeWindowsFirewall(profileOut, rulesOut, exe, 7000)
+	rep := AnalyzeWindowsFirewall(profileOut, rulesOut, exe, 7010)
 	if !rep.Blocked {
 		t.Fatalf("expected Blocked=true, got %+v", rep)
 	}
@@ -40,6 +40,9 @@ Action:                               Allow
 	}
 	if len(rep.FixCommands) < 2 || !strings.Contains(rep.FixCommands[0], exe) {
 		t.Fatalf("unexpected FixCommands: %+v", rep.FixCommands)
+	}
+	if !strings.Contains(rep.FixCommands[0], "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16") {
+		t.Fatalf("expected private subnet remoteip restriction in FixCommands[0]: %q", rep.FixCommands[0])
 	}
 }
 
@@ -62,17 +65,17 @@ LocalPort:                            Any
 Program:                              D:\local\bin\saber.exe
 Action:                               Block
 
-Rule Name:                            Saber Port 7000
+Rule Name:                            Saber Port 7010
 ----------------------------------------------------------------------
 Enabled:                              Yes
 Direction:                            In
 Profiles:                             Public
 Protocol:                             TCP
-LocalPort:                            7000
+LocalPort:                            7010
 Program:                              Any
 Action:                               Allow
 `
-	rep := AnalyzeWindowsFirewall(profileOut, rulesOut, exe, 7000)
+	rep := AnalyzeWindowsFirewall(profileOut, rulesOut, exe, 7010)
 	if !rep.Blocked || !rep.ExplicitBlock {
 		t.Fatalf("expected Blocked=true ExplicitBlock=true, got %+v", rep)
 	}
@@ -101,7 +104,7 @@ LocalPort:                            Any
 Program:                              g:\saber\output\saber.exe
 Action:                               Allow
 `
-	if rep := AnalyzeWindowsFirewall(profileOn, rulesProgAllow, exe, 7000); rep.Blocked {
+	if rep := AnalyzeWindowsFirewall(profileOn, rulesProgAllow, exe, 7010); rep.Blocked {
 		t.Fatalf("expected Blocked=false when program allowed, got %+v", rep)
 	}
 
@@ -113,11 +116,11 @@ Enabled:                              Yes
 Direction:                            In
 Profiles:                             Private
 Protocol:                             TCP
-LocalPort:                            6990-7010
+LocalPort:                            7005-7020
 Program:                              Any
 Action:                               Allow
 `
-	if rep := AnalyzeWindowsFirewall(profileOn, rulesPortAllow, exe, 7000); rep.Blocked {
+	if rep := AnalyzeWindowsFirewall(profileOn, rulesPortAllow, exe, 7010); rep.Blocked {
 		t.Fatalf("expected Blocked=false when port range allowed, got %+v", rep)
 	}
 
@@ -127,7 +130,7 @@ Public Profile Settings:
 State                                 OFF
 Firewall Policy                       BlockInbound,AllowOutbound
 `
-	if rep := AnalyzeWindowsFirewall(profileOff, "", exe, 7000); rep.Blocked {
+	if rep := AnalyzeWindowsFirewall(profileOff, "", exe, 7010); rep.Blocked {
 		t.Fatalf("expected Blocked=false when firewall is OFF, got %+v", rep)
 	}
 }
@@ -139,7 +142,7 @@ func TestAnalyzeWindowsFirewallLocalizedChinese(t *testing.T) {
 防火墙策略                            阻止入站,允许出站
 入站用户通知                          禁用
 `
-	rep := AnalyzeWindowsFirewall(profileZH, "", `G:\saber.exe`, 7000)
+	rep := AnalyzeWindowsFirewall(profileZH, "", `G:\saber.exe`, 7010)
 	if !rep.Blocked || !rep.SilentDrop || rep.Profile != "Public" {
 		t.Fatalf("localized Chinese parse failed: %+v", rep)
 	}
@@ -154,8 +157,8 @@ func TestBuildWindowsFirewallFixScriptAndUTF16LE(t *testing.T) {
 	if !strings.Contains(script, `delete rule name='saber''old'`) {
 		t.Fatalf("expected escaped block rule delete in script: %s", script)
 	}
-	if !strings.Contains(script, `name='LANBeam'`) || !strings.Contains(script, `profile=any`) {
-		t.Fatalf("expected LANBeam profile=any allow rule in script: %s", script)
+	if !strings.Contains(script, `name='LANBeam'`) || !strings.Contains(script, `profile=any`) || !strings.Contains(script, `remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`) {
+		t.Fatalf("expected LANBeam profile=any private remoteip allow rule in script: %s", script)
 	}
 
 	encoded := EncodePowerShellUTF16LE(script)
@@ -182,21 +185,23 @@ To                         Action      From
 --                         ------      ----
 22/tcp                     ALLOW       Anywhere
 `
-	if rep := AnalyzeLinuxFirewall(ufwActive, "", "", 7000); !rep.Blocked || rep.Profile != "ufw" {
+	if rep := AnalyzeLinuxFirewall(ufwActive, "", "", 7010); !rep.Blocked || rep.Profile != "ufw" {
 		t.Fatalf("expected ufw blocked=true, got %+v", rep)
+	} else if len(rep.FixCommands) != 3 || !strings.Contains(rep.FixCommands[0], "192.168.0.0/16") || !strings.Contains(rep.FixCommands[1], "10.0.0.0/8") || !strings.Contains(rep.FixCommands[2], "172.16.0.0/12") {
+		t.Fatalf("expected private subnet ufw fix commands, got %+v", rep.FixCommands)
 	}
-	ufwAllowed := ufwActive + "7000/tcp                   ALLOW       Anywhere\n"
-	if rep := AnalyzeLinuxFirewall(ufwAllowed, "", "", 7000); rep.Blocked {
-		t.Fatalf("expected ufw blocked=false when 7000/tcp allowed, got %+v", rep)
+	ufwAllowed := ufwActive + "7010/tcp                   ALLOW       Anywhere\n"
+	if rep := AnalyzeLinuxFirewall(ufwAllowed, "", "", 7010); rep.Blocked {
+		t.Fatalf("expected ufw blocked=false when 7010/tcp allowed, got %+v", rep)
 	}
 
-	if rep := AnalyzeLinuxFirewall("", "running\n", "22/tcp 80/tcp\n", 7000); !rep.Blocked || rep.Profile != "firewalld" {
+	if rep := AnalyzeLinuxFirewall("", "running\n", "22/tcp 80/tcp\n", 7010); !rep.Blocked || rep.Profile != "firewalld" {
 		t.Fatalf("expected firewalld blocked=true, got %+v", rep)
 	}
-	if rep := AnalyzeLinuxFirewall("", "running\n", "7000-7010/tcp\n", 7000); rep.Blocked {
+	if rep := AnalyzeLinuxFirewall("", "running\n", "7010-7020/tcp\n", 7010); rep.Blocked {
 		t.Fatalf("expected firewalld blocked=false for range, got %+v", rep)
 	}
-	if rep := AnalyzeLinuxFirewall("Status: inactive", "not running", "", 7000); rep.Blocked {
+	if rep := AnalyzeLinuxFirewall("Status: inactive", "not running", "", 7010); rep.Blocked {
 		t.Fatalf("expected inactive linux firewalls blocked=false, got %+v", rep)
 	}
 }
@@ -252,8 +257,8 @@ Action:                               Block
 		{"firewall_off_short_circuit", profileOff, rulesMulti},
 	}
 	for _, tc := range cases {
-		want := AnalyzeWindowsFirewall(tc.profile, tc.rules, exe, 7000)
-		got := AnalyzeWindowsFirewallReader(tc.profile, strings.NewReader(tc.rules), exe, 7000)
+		want := AnalyzeWindowsFirewall(tc.profile, tc.rules, exe, 7010)
+		got := AnalyzeWindowsFirewallReader(tc.profile, strings.NewReader(tc.rules), exe, 7010)
 		if got.Blocked != want.Blocked || got.Profile != want.Profile || got.SilentDrop != want.SilentDrop ||
 			got.ExplicitBlock != want.ExplicitBlock || got.BlockRuleName != want.BlockRuleName {
 			t.Errorf("%s mismatch: got %+v, want %+v", tc.name, got, want)
@@ -261,7 +266,7 @@ Action:                               Block
 	}
 
 	// Ensure Reader is not read at all when firewall is OFF.
-	offRep := AnalyzeWindowsFirewallReader(profileOff, nil, exe, 7000)
+	offRep := AnalyzeWindowsFirewallReader(profileOff, nil, exe, 7010)
 	if offRep.Blocked {
 		t.Fatalf("expected Blocked=false when firewall is OFF with nil reader, got %+v", offRep)
 	}

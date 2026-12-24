@@ -44,6 +44,7 @@ const (
 	wmAppActivate  = wmApp + 2
 	wmAppReload    = wmApp + 3
 	wmAppQuit      = wmApp + 4
+	wmAppAutoPause = wmApp + 5
 
 	iconSmall = 0
 	iconBig   = 1
@@ -73,6 +74,7 @@ const (
 	mfString      = 0x00000000
 	mfSeparator   = 0x00000800
 	mfGrayed      = 0x00000001
+	mfChecked     = 0x00000008
 	mfDefault     = 0x00001000
 	tpmRightBtn   = 0x0002
 	tpmBottomAlgn = 0x0020
@@ -88,6 +90,7 @@ const (
 	menuQuit           = 1008
 	menuToggleDirPause = 1009
 	menuAbout          = 1010
+	menuToggleIdle     = 1011
 
 	smCXScreen = 0
 	smCYScreen = 1
@@ -519,6 +522,7 @@ func (a *winDesktopApp) openAboutWindow() {
 
 func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 	if a.mainHwnd != 0 {
+		a.mgr.SetInTray(false)
 		if ic, _, _ := procIsIconic.Call(a.mainHwnd); ic != 0 {
 			procShowWindow.Call(a.mainHwnd, swRestore)
 		} else {
@@ -530,6 +534,7 @@ func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 
 	ver, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
 	if err != nil || ver == "" {
+		a.mgr.SetInTray(true)
 		_ = share.OpenBrowser(a.mgr.HostLocalURL())
 		a.showBalloon(a.appTitle, defaultWebView2FallbackNote)
 		return
@@ -557,6 +562,7 @@ func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 		0,
 	)
 	if hwnd == 0 {
+		a.mgr.SetInTray(true)
 		_ = share.OpenBrowser(a.mgr.HostLocalURL())
 		return
 	}
@@ -613,6 +619,7 @@ func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 	}
 
 	a.webviewReady = true
+	a.mgr.SetInTray(false)
 	a.wvBrowserPID = getWebViewBrowserPID(cr)
 	_ = cr.AllowExternalDrag(true)
 	configureWebViewLowMemSettings(cr)
@@ -661,6 +668,9 @@ func (a *winDesktopApp) destroyMainWindow(showHint bool) {
 	if hwnd != 0 {
 		procDestroyWindow.Call(hwnd)
 	}
+	if !a.quitting {
+		a.mgr.SetInTray(true)
+	}
 	TrimOwnMemory()
 
 	if showHint && !a.shownTrayHint && !a.quitting {
@@ -703,6 +713,15 @@ func (a *winDesktopApp) showTrayMenu() {
 	} else {
 		addItem(menuTogglePause, "暂停全部局域网共享", 0)
 	}
+	idleFlags := uintptr(0)
+	if st.TrayIdleAutoPause {
+		idleFlags = mfChecked
+	}
+	idleMins := st.TrayIdleMinutes
+	if idleMins <= 0 {
+		idleMins = share.DefaultTrayIdlePauseMinutes
+	}
+	addItem(menuToggleIdle, fmt.Sprintf("托盘空闲 %d 分钟自动暂停", idleMins), idleFlags)
 	if st.Firewall.Blocked {
 		addItem(menuAllowFW, "一键放行 Windows 防火墙", 0)
 	}
@@ -752,6 +771,15 @@ func (a *winDesktopApp) showTrayMenu() {
 	case menuTogglePause:
 		a.mgr.SetPaused(!st.Paused)
 		a.updateTrayTip()
+	case menuToggleIdle:
+		nextEnabled := !st.TrayIdleAutoPause
+		if updated, err := a.mgr.SetTrayIdleAutoPause(nextEnabled, 0); err == nil {
+			if nextEnabled {
+				a.showBalloon(a.appTitle, fmt.Sprintf("已开启托盘空闲自动暂停（%d 分钟无使用将自动暂停全部共享）。", updated.TrayIdleMinutes))
+			} else {
+				a.showBalloon(a.appTitle, "已关闭托盘空闲自动暂停。")
+			}
+		}
 	case menuAllowFW:
 		go func() {
 			if _, err := a.mgr.AllowFirewall(); err == nil {
@@ -813,6 +841,14 @@ func trayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			return 0
 		case wmAppQuit:
 			a.quit()
+			return 0
+		case wmAppAutoPause:
+			a.updateTrayTip()
+			mins := int(wParam)
+			if mins <= 0 {
+				mins = share.DefaultTrayIdlePauseMinutes
+			}
+			a.showBalloon(a.appTitle, fmt.Sprintf("进入托盘已空闲 %d 分钟，已自动暂停全部局域网共享。点击托盘菜单或打开主窗口可随时恢复。", mins))
 			return 0
 		case wmDestroy:
 			a.removeTrayIcon()
@@ -997,6 +1033,12 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 	app.trayHwnd = trayHwnd
 	app.addTrayIcon()
+	app.mgr.SetAutoPausedHook(func(minutes int) {
+		if app.trayHwnd != 0 && !app.quitting {
+			procPostMessageW.Call(app.trayHwnd, wmAppAutoPause, uintptr(minutes), 0)
+		}
+	})
+	defer app.mgr.SetAutoPausedHook(nil)
 
 	// Support external cancellation (e.g., OS signals in tests).
 	go func() {
@@ -1006,7 +1048,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 	}()
 
-	if !opts.StartInTray {
+	if opts.StartInTray {
+		app.mgr.SetInTray(true)
+	} else {
 		app.showMainWindow()
 	}
 

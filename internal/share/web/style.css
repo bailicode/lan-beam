@@ -289,6 +289,21 @@ input:focus, textarea:focus, select:focus {
   gap: 8px;
   min-width: 0;
 }
+.topbar-left { flex: 1 1 auto; }
+.topbar-right { flex: 0 1 auto; }
+#peers-btn, #qr-btn, #theme-btn, #about-btn, #logout-btn { flex-shrink: 0; }
+#device-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 180px;
+}
+#device-btn > span:first-child { flex-shrink: 0; }
+#device-name-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
 .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .brand-logo {
   width: 30px;
@@ -315,6 +330,7 @@ input:focus, textarea:focus, select:focus {
 .badge-warn { background: var(--warning-soft); color: var(--warning); }
 .badge-danger { background: var(--danger-soft); color: var(--danger); }
 .badge-info { background: var(--primary-soft); color: var(--primary); }
+.badge-secret { background: var(--warning-soft); color: var(--warning); }
 
 /* Popover */
 .popover {
@@ -434,7 +450,7 @@ input:focus, textarea:focus, select:focus {
   gap: 8px;
   min-width: 0;
 }
-.pane-title { margin: 0; font-size: 14px; font-weight: 600; }
+.pane-title { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
 .pane-sub { font-size: 12px; color: var(--text-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
@@ -510,6 +526,7 @@ input:focus, textarea:focus, select:focus {
   user-select: text;
 }
 .msg-text a { color: var(--primary); text-decoration: underline; }
+.msg-text-masked { font-family: var(--mono); letter-spacing: 0.4px; }
 
 .att-list { display: flex; flex-direction: column; gap: 8px; }
 .att-image-wrap {
@@ -606,6 +623,12 @@ input:focus, textarea:focus, select:focus {
   cursor: pointer;
 }
 .tool-btn:hover { background: var(--surface-hover); }
+.tool-btn.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+  font-weight: 600;
+}
 .composer-hint { margin-left: auto; font-size: 11px; color: var(--text-subtle); }
 .composer-input-row {
   display: flex;
@@ -1192,12 +1215,47 @@ input:focus, textarea:focus, select:focus {
   color: var(--text-muted);
 }
 .field input { color: var(--text); }
+.pin-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pin-input-wrap input {
+  flex: 1;
+  min-width: 0;
+}
+#hs-pin::-ms-reveal,
+#hs-pin::-ms-clear {
+  display: none;
+}
 .check-field {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
   cursor: pointer;
+}
+input[type="number"] {
+  background: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+input[type="number"]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.tray-idle-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.tray-idle-minutes-field {
+  padding-left: 22px;
 }
 
 /* Host Access Activity */
@@ -1463,12 +1521,36 @@ input:focus, textarea:focus, select:focus {
   }
 }
 
+@media (max-width: 780px) {
+  .topbar { padding: 0 12px; gap: 8px; }
+  .topbar-right { gap: 6px; }
+  #device-btn { max-width: 140px; }
+  #qr-btn .hide-xs { display: none !important; }
+  #qr-btn { width: 30px; height: 30px; padding: 0; gap: 0; }
+}
+
 @media (max-width: 640px) {
   .hide-xs { display: none !important; }
   .badges { display: none; }
-  .topbar { padding: 0 10px; }
+  .topbar { height: 50px; padding: 0 10px; gap: 6px; }
+  .topbar-left { flex: 0 0 auto; }
+  .brand-logo { width: 28px; height: 28px; }
+  .brand-title { display: none; }
+  .topbar-right { flex: 1 1 auto; justify-content: flex-end; gap: 4px; }
+  #peers-btn, #device-btn { padding: 4px 8px; gap: 4px; font-size: 12px; }
+  #device-btn { max-width: 148px; }
+  #qr-btn, .topbar-right .icon-btn { width: 30px; height: 30px; padding: 0; }
+  .popover { top: 48px; right: 10px; max-width: calc(100vw - 20px); }
   .files-list-header, .file-row {
     grid-template-columns: 26px minmax(0, 1fr) auto;
     padding: 8px 10px;
   }
+}
+
+@media (max-width: 360px) {
+  .topbar { padding: 0 8px; gap: 4px; }
+  .brand-logo { width: 26px; height: 26px; }
+  .topbar-right { gap: 3px; }
+  #peers-btn, #device-btn { padding: 3px 7px; font-size: 11.5px; }
+  #qr-btn, .topbar-right .icon-btn { width: 28px; height: 28px; }
 }
