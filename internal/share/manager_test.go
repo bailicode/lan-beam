@@ -1635,9 +1635,9 @@ func TestEmbeddedWebUIPerformanceGuardrails(t *testing.T) {
 	if strings.Contains(css, "@import url(") || strings.Contains(css, "fonts.googleapis.com") {
 		t.Errorf("embedded style.css must not load external font CDNs (pure LAN offline guarantee)")
 	}
-	for _, token := range []string{"#FAFAFA", "#E5E5E5", "#2563EB", "#08090A", "#0F1011", "#23252A", "#5E6AD2"} {
+	for _, token := range []string{"#eff1f4", "#fbfcfd", "#181c24", "#0d6268", "#111317", "#181b21", "#45c4bc", "Public Sans"} {
 		if !strings.Contains(css, token) {
-			t.Errorf("embedded style.css missing Dub/Linear theme token %q", token)
+			t.Errorf("embedded style.css missing design-taste-frontend theme token %q", token)
 		}
 	}
 
