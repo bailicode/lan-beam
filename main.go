@@ -22,7 +22,7 @@ import (
 
 const appName = "LanBeam"
 
-var appVersion = "0.1.0-pre.1"
+var appVersion = "0.1.0-pre.2"
 
 type cliConfig struct {
 	opts             share.Options
