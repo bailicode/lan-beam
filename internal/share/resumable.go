@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const (
@@ -375,9 +377,10 @@ func (rm *resumableManager) finalizeUniqueRename(dir, filename, partPath string)
 
 func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
+	reqLang := resolveRequestLang(r, s.GetLanguage())
 	var req struct {
 		FileName    string `json:"fileName"`
 		Size        int64  `json:"size"`
@@ -393,7 +396,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Size < 0 {
-		writeJSONError(w, http.StatusBadRequest, "file size must be non-negative")
+		writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.resumable.err.invalid_size"))
 		return
 	}
 	target := strings.TrimSpace(req.Target)
@@ -401,11 +404,11 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		target = "stream"
 	}
 	if target != "stream" && target != "dir" {
-		writeJSONError(w, http.StatusBadRequest, "invalid upload target")
+		writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.resumable.err.invalid_target"))
 		return
 	}
 	if s.isDirBlockedForRequest(r) && target != "stream" {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	baseAbs, cleanDir, err := s.resolveUploadBase(target, req.Dir)
@@ -432,7 +435,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 			if subDir != "." && subDir != "" {
 				targetDir = filepath.Join(baseAbs, filepath.FromSlash(subDir))
 				if !isWithinRoot(s.opts.RootDir, targetDir) {
-					writeJSONError(w, http.StatusBadRequest, "upload path escapes root")
+					writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.resumable.err.path_escapes_root"))
 					return
 				}
 			}
@@ -444,7 +447,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isInternalUploadTempName(safeName) {
-		writeJSONError(w, http.StatusBadRequest, "reserved upload filename")
+		writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.resumable.err.reserved_filename"))
 		return
 	}
 	sender := strings.TrimSpace(req.Sender)
@@ -547,14 +550,15 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleResumableStatus(w http.ResponseWriter, r *http.Request) {
+	reqLang := resolveRequestLang(r, s.GetLanguage())
 	id := strings.TrimSpace(r.PathValue("id"))
 	rs := s.resumables.getSession(id)
 	if rs == nil {
-		writeJSONError(w, http.StatusNotFound, "resumable upload session not found")
+		writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.resumable.err.session_not_found"))
 		return
 	}
 	if s.isDirBlockedForRequest(r) && rs.Target != "stream" {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 	s.resumables.mu.Lock()
@@ -565,31 +569,32 @@ func (s *Server) handleResumableStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResumableChunk(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
+	reqLang := resolveRequestLang(r, s.GetLanguage())
 	id := strings.TrimSpace(r.PathValue("id"))
 	rs := s.resumables.getSession(id)
 	if rs == nil {
-		writeJSONError(w, http.StatusNotFound, "resumable upload session not found")
+		writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.resumable.err.session_not_found"))
 		return
 	}
 	if s.isDirBlockedForRequest(r) && rs.Target != "stream" {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 
 	offsetStr := strings.TrimSpace(r.URL.Query().Get("offset"))
 	offset, err := strconv.ParseInt(offsetStr, 10, 64)
 	if err != nil || offset < 0 || offset > rs.TotalSize {
-		writeJSONError(w, http.StatusBadRequest, "invalid chunk offset")
+		writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.resumable.err.invalid_offset"))
 		return
 	}
 
 	f, err := os.OpenFile(rs.PartPath, os.O_WRONLY, 0o644)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			writeJSONError(w, http.StatusNotFound, "upload part file missing")
+			writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.resumable.err.part_missing"))
 			return
 		}
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -614,7 +619,7 @@ func (s *Server) handleResumableChunk(w http.ResponseWriter, r *http.Request) {
 		n, readErr := r.Body.Read(buf[:toRead])
 		if n > 0 {
 			if written+int64(n) > maxRemain {
-				copyErr = errors.New("chunk exceeds declared file size")
+				copyErr = errors.New(i18n.T(reqLang, "server.resumable.err.chunk_exceeds_size"))
 				break
 			}
 			nw, writeErr := f.WriteAt(buf[:n], cur)
@@ -642,7 +647,7 @@ func (s *Server) handleResumableChunk(w http.ResponseWriter, r *http.Request) {
 
 	if copyErr != nil || closeErr != nil || r.Context().Err() != nil {
 		// Preserve .part and previously committed ranges so the client can resume safely.
-		msg := "chunk upload interrupted"
+		msg := i18n.T(reqLang, "server.resumable.err.chunk_interrupted")
 		if copyErr != nil {
 			msg = copyErr.Error()
 		} else if closeErr != nil {
@@ -655,7 +660,7 @@ func (s *Server) handleResumableChunk(w http.ResponseWriter, r *http.Request) {
 	s.resumables.mu.Lock()
 	if rs.completed {
 		s.resumables.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "upload session already completed")
+		writeJSONError(w, http.StatusConflict, i18n.T(reqLang, "server.resumable.err.already_completed"))
 		return
 	}
 	if written > 0 {
@@ -677,29 +682,30 @@ func (s *Server) handleResumableChunk(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request) {
 	if s.opts.ReadOnly {
-		writeJSONError(w, http.StatusForbidden, "server is running in read-only mode")
+		writeJSONErrorCode(w, http.StatusForbidden, "READ_ONLY", "server is running in read-only mode")
 		return
 	}
+	reqLang := resolveRequestLang(r, s.GetLanguage())
 	id := strings.TrimSpace(r.PathValue("id"))
 	rs := s.resumables.getSession(id)
 	if rs == nil {
-		writeJSONError(w, http.StatusNotFound, "resumable upload session not found")
+		writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.resumable.err.session_not_found"))
 		return
 	}
 	if s.isDirBlockedForRequest(r) && rs.Target != "stream" {
-		writeJSONError(w, http.StatusServiceUnavailable, errDirPausedMsg)
+		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
 
 	s.resumables.mu.Lock()
 	if rs.completed {
 		s.resumables.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "upload session already completed")
+		writeJSONError(w, http.StatusConflict, i18n.T(reqLang, "server.resumable.err.already_completed"))
 		return
 	}
 	if !isCompleteRanges(rs.Ranges, rs.TotalSize) {
 		resp := rs.snapshot()
-		resp["error"] = "upload incomplete: missing byte ranges"
+		resp["error"] = i18n.T(reqLang, "server.resumable.err.incomplete")
 		s.resumables.mu.Unlock()
 		writeJSON(w, http.StatusConflict, resp)
 		return

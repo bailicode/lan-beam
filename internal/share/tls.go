@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const (
@@ -37,6 +39,7 @@ const (
 // using Go's standard library only (zero CGO, zero external dependencies).
 type TLSManager struct {
 	mu          sync.RWMutex
+	lang        string
 	mode        string // "off" | "auto" | "custom"
 	tlsDir      string
 	caCert      *x509.Certificate
@@ -53,14 +56,15 @@ type TLSManager struct {
 // NewTLSManager constructs a TLSManager for the provided options and initial bound IPs.
 // When opts.HTTPS is false, it returns an inactive ("off") manager with nil TLSConfig.
 func NewTLSManager(opts Options, boundIPs []string) (*TLSManager, error) {
-	tm := &TLSManager{mode: "off"}
+	lang := opts.EffectiveLanguage()
+	tm := &TLSManager{mode: "off", lang: lang}
 	if !opts.HTTPS {
 		return tm, nil
 	}
 	hasCert := strings.TrimSpace(opts.TLSCertFile) != ""
 	hasKey := strings.TrimSpace(opts.TLSKeyFile) != ""
 	if hasCert != hasKey {
-		return nil, errors.New("TLS 证书与私钥须成对提供（--tls-cert 与 --tls-key）")
+		return nil, errors.New(i18n.T(lang, "server.tls.err.cert_key_pair_required"))
 	}
 
 	if hasCert && hasKey {
@@ -89,9 +93,10 @@ func NewTLSManager(opts Options, boundIPs []string) (*TLSManager, error) {
 		GetCertificate: func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			tm.mu.RLock()
 			cert := tm.leafCert
+			curLang := tm.lang
 			tm.mu.RUnlock()
 			if cert == nil {
-				return nil, errors.New("TLS leaf certificate not ready")
+				return nil, errors.New(i18n.T(curLang, "server.tls.err.leaf_not_ready"))
 			}
 			return cert, nil
 		},
@@ -102,10 +107,34 @@ func NewTLSManager(opts Options, boundIPs []string) (*TLSManager, error) {
 	return tm, nil
 }
 
+// SetLanguage updates the language used for TLS diagnostic error messages.
+func (tm *TLSManager) SetLanguage(lang string) {
+	if tm == nil {
+		return
+	}
+	resolved := i18n.Resolve(lang)
+	tm.mu.Lock()
+	tm.lang = resolved
+	tm.mu.Unlock()
+}
+
+func (tm *TLSManager) currentLang() string {
+	if tm == nil {
+		return i18n.Resolve("")
+	}
+	tm.mu.RLock()
+	l := tm.lang
+	tm.mu.RUnlock()
+	if l == "" {
+		return i18n.Resolve("")
+	}
+	return l
+}
+
 func (tm *TLSManager) loadCustom(certPath, keyPath string) error {
 	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
-		return fmt.Errorf("加载自定义 TLS 证书失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(tm.currentLang(), "server.tls.err.load_custom"), err)
 	}
 	var parsedLeaf *x509.Certificate
 	if len(pair.Certificate) > 0 {
@@ -127,8 +156,9 @@ func (tm *TLSManager) loadCustom(certPath, keyPath string) error {
 }
 
 func (tm *TLSManager) loadOrCreateCA(dir string) error {
+	lang := tm.currentLang()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("创建 TLS 目录失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "server.tls.err.create_dir"), err)
 	}
 	crtPath := filepath.Join(dir, tlsCACertFileName)
 	keyPath := filepath.Join(dir, tlsCAKeyFileName)
@@ -148,7 +178,7 @@ func (tm *TLSManager) loadOrCreateCA(dir string) error {
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return fmt.Errorf("生成本地 CA 私钥失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "server.tls.err.gen_ca_key"), err)
 	}
 	serial, err := randSerial()
 	if err != nil {
@@ -170,7 +200,7 @@ func (tm *TLSManager) loadOrCreateCA(dir string) error {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return fmt.Errorf("签发本地 CA 证书失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "server.tls.err.sign_ca_cert"), err)
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -184,10 +214,10 @@ func (tm *TLSManager) loadOrCreateCA(dir string) error {
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 
 	if err := os.WriteFile(crtPath, crtPEM, 0o644); err != nil {
-		return fmt.Errorf("写入 CA 证书失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "server.tls.err.write_ca_cert"), err)
 	}
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		return fmt.Errorf("写入 CA 私钥失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "server.tls.err.write_ca_key"), err)
 	}
 	tm.caCert = cert
 	tm.caKey = key
@@ -307,7 +337,7 @@ func (tm *TLSManager) RefreshIPs(boundIPs []string) error {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
-		return fmt.Errorf("签发局域网 TLS 证书失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(tm.currentLang(), "server.tls.err.sign_leaf_cert"), err)
 	}
 	leafX509, err := x509.ParseCertificate(der)
 	if err != nil {

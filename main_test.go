@@ -275,22 +275,22 @@ func TestParseCLIArgsLangFlagAndLocalizedHelp(t *testing.T) {
 			name:         "zh-CN --help",
 			args:         []string{"--lang", "zh-CN", "--help"},
 			osLang:       "en",
-			wantTokens:   []string{"用法:", "示例:", "选项:", "界面与 CLI 显示语言"},
-			forbidTokens: []string{"Usage:", "使い方:"},
+			wantTokens:   []string{"用法:", "示例:", "选项:", "界面与 CLI 显示语言", "启用局域网 HTTPS 加密传输", "自定义 TLS 证书路径", "自定义 TLS 私钥路径"},
+			forbidTokens: []string{"Usage:", "使い方:", "Enable LAN HTTPS encryption"},
 		},
 		{
 			name:         "ja -h",
 			args:         []string{"--lang", "ja", "-h"},
 			osLang:       "en",
-			wantTokens:   []string{"使い方:", "使用例:", "オプション:", "UI・CLI の表示言語"},
-			forbidTokens: []string{"Usage:", "用法:"},
+			wantTokens:   []string{"使い方:", "使用例:", "オプション:", "UI・CLI の表示言語", "LAN HTTPS 暗号化通信を有効化", "カスタム TLS 証明書ファイルのパス", "カスタム TLS 秘密鍵ファイルのパス"},
+			forbidTokens: []string{"Usage:", "用法:", "启用局域网 HTTPS 加密传输"},
 		},
 		{
 			name:         "en --lang=en --help",
 			args:         []string{"--lang=en", "--help"},
 			osLang:       "zh-CN",
-			wantTokens:   []string{"Usage:", "Examples:", "Options:", "UI and CLI display language"},
-			forbidTokens: []string{"用法:", "使い方:"},
+			wantTokens:   []string{"Usage:", "Examples:", "Options:", "UI and CLI display language", "Enable LAN HTTPS encryption", "Path to custom TLS certificate", "Path to custom TLS private key"},
+			forbidTokens: []string{"用法:", "使い方:", "启用局域网 HTTPS 加密传输"},
 		},
 		{
 			name:         "auto follows OS lang",
@@ -461,6 +461,46 @@ func TestPrintBannerLocalizationAndTitleResolution(t *testing.T) {
 		if !strings.Contains(outEN, want) {
 			t.Errorf("en banner missing %q:\n%s", want, outEN)
 		}
+	}
+}
+
+func TestPrintBannerHTTPSModeLocalization(t *testing.T) {
+	urls := []share.AddressInfo{
+		{URL: "https://192.168.1.10:7010", IP: "192.168.1.10", Interface: "Wi-Fi", Primary: true},
+	}
+
+	cases := []struct {
+		lang       string
+		wantTag    string
+		forbidTags []string
+	}{
+		{i18n.LangZH, "HTTPS 加密", []string{"HTTPS 暗号化", "HTTPS Encrypted"}},
+		{i18n.LangJA, "HTTPS 暗号化", []string{"HTTPS 加密", "HTTPS Encrypted"}},
+		{i18n.LangEN, "HTTPS Encrypted", []string{"HTTPS 加密", "HTTPS 暗号化"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			var buf bytes.Buffer
+			printBanner(&buf, share.Options{
+				RootDir:  "/tmp/share",
+				InboxDir: "received",
+				Language: tc.lang,
+				HTTPS:    true,
+				Version:  "0.1.0-pre.2",
+			}, 7010, urls, []string{"192.168.1.10:7010"}, true)
+			out := buf.String()
+			for _, want := range []string{tc.wantTag, "https://127.0.0.1:7010", "curl -k"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("HTTPS banner for %s missing %q:\n%s", tc.lang, want, out)
+				}
+			}
+			for _, forbid := range tc.forbidTags {
+				if strings.Contains(out, forbid) {
+					t.Errorf("HTTPS banner for %s unexpectedly contained %q:\n%s", tc.lang, forbid, out)
+				}
+			}
+		})
 	}
 }
 

@@ -536,4 +536,140 @@ func TestStructuredErrorCodes(t *testing.T) {
 			t.Fatalf("got code=%q error=%q, want DELETE_DISABLED", code, msg)
 		}
 	})
+
+	// 5. Resumable upload enforces READ_ONLY and DIR_PAUSED structured codes.
+	t.Run("RESUMABLE_CODES", func(t *testing.T) {
+		roMgr := newTestManager(t, dir, func(o *Options) { o.ReadOnly = true }, HostActions{})
+		req := httptest.NewRequest(http.MethodPost, "/api/upload/resumable/init", strings.NewReader(`{"fileName":"a.bin","size":10,"target":"stream"}`))
+		req.RemoteAddr = "192.168.1.60:53005"
+		rec := httptest.NewRecorder()
+		roMgr.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("resumable init read-only = %d, want 403", rec.Code)
+		}
+		if code, _ := decodeErrCode(t, rec); code != "READ_ONLY" {
+			t.Fatalf("resumable init read-only code = %q, want READ_ONLY", code)
+		}
+
+		dpMgr := newTestManager(t, dir, func(o *Options) { o.DirPaused = true }, HostActions{})
+		req2 := httptest.NewRequest(http.MethodPost, "/api/upload/resumable/init", strings.NewReader(`{"fileName":"a.bin","size":10,"target":"dir"}`))
+		req2.RemoteAddr = "192.168.1.60:53006"
+		rec2 := httptest.NewRecorder()
+		dpMgr.Handler().ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusServiceUnavailable {
+			t.Fatalf("resumable init dirPaused = %d, want 503", rec2.Code)
+		}
+		if code, _ := decodeErrCode(t, rec2); code != "DIR_PAUSED" {
+			t.Fatalf("resumable init dirPaused code = %q, want DIR_PAUSED", code)
+		}
+	})
+}
+
+func TestPre2LocalizationUpdaterTLSResumableRTC(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. TLS cert/key pairing error localizes across zh-CN / ja / en in both Normalize and NewTLSManager.
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{i18n.LangZH, "成对提供"},
+		{i18n.LangJA, "セットで指定"},
+		{i18n.LangEN, "provided together"},
+	} {
+		opts := Options{RootDir: dir, Language: tc.lang, HTTPS: true, TLSCertFile: "only.crt"}
+		if err := opts.Normalize(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Options.Normalize(%s) err = %v, want substring %q", tc.lang, err, tc.want)
+		}
+		if _, err := NewTLSManager(opts, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("NewTLSManager(%s) err = %v, want substring %q", tc.lang, err, tc.want)
+		}
+	}
+
+	// 2. Updater errors track live Manager language hot-switches.
+	m := newTestManager(t, dir, func(o *Options) {
+		o.Language = i18n.LangZH
+		o.Version = "0.1.0-pre.2"
+	}, HostActions{})
+	h := m.Handler()
+
+	checkUpdateErr := func(lang, endpoint, wantSubstr string) {
+		t.Helper()
+		if _, err := m.SetLanguage(lang); err != nil {
+			t.Fatalf("SetLanguage(%s): %v", lang, err)
+		}
+		req := httptest.NewRequest(http.MethodPost, endpoint, nil)
+		req.RemoteAddr = "127.0.0.1:58001"
+		req.Header.Set("X-LanBeam-Host-Token", m.HostToken())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST %s (%s) = %d body=%s, want 400", endpoint, lang, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		gotErr, _ := body["error"].(string)
+		if !strings.Contains(gotErr, wantSubstr) {
+			t.Errorf("POST %s (%s) error = %q, want substring %q", endpoint, lang, gotErr, wantSubstr)
+		}
+	}
+
+	checkUpdateErr(i18n.LangZH, "/api/host/update/download", "没有可下载的新版本")
+	checkUpdateErr(i18n.LangJA, "/api/host/update/download", "ダウンロード可能な新しいバージョンはありません")
+	checkUpdateErr(i18n.LangEN, "/api/host/update/download", "No update is currently available")
+
+	checkUpdateErr(i18n.LangZH, "/api/host/update/install", "尚未下载或校验完成")
+	checkUpdateErr(i18n.LangJA, "/api/host/update/install", "ダウンロードまたは検証が完了していません")
+	checkUpdateErr(i18n.LangEN, "/api/host/update/install", "not finished downloading or verifying")
+
+	// 3. Resumable session_not_found, TLS ca.crt 404, and RTC peer_offline localize by Accept-Language.
+	srv, err := NewServer(Options{RootDir: dir, Language: i18n.LangZH})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	peerA := srv.hub.Register("Alice", "127.0.0.1")
+	defer srv.hub.Close()
+
+	for _, tc := range []struct {
+		accept        string
+		wantResumable string
+		wantCA        string
+		wantRTC       string
+	}{
+		{"zh-CN", "断点续传会话不存在", "本地根 CA", "目标设备已离线"},
+		{"ja-JP", "レジュームアップロード", "ローカルルート CA", "相手デバイスはオフライン"},
+		{"en-US", "Resumable upload session not found", "Local root CA", "Target device is offline"},
+	} {
+		// Resumable 404
+		r1 := httptest.NewRequest(http.MethodGet, "/api/upload/resumable/nonexistent", nil)
+		r1.RemoteAddr = "127.0.0.1:58002"
+		r1.Header.Set("Accept-Language", tc.accept)
+		w1 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w1, r1)
+		if w1.Code != http.StatusNotFound || !strings.Contains(w1.Body.String(), tc.wantResumable) {
+			t.Errorf("resumable 404 (%s) = %d %s, want %q", tc.accept, w1.Code, w1.Body.String(), tc.wantResumable)
+		}
+
+		// TLS CA 404
+		r2 := httptest.NewRequest(http.MethodGet, "/api/tls/ca.crt", nil)
+		r2.RemoteAddr = "127.0.0.1:58003"
+		r2.Header.Set("Accept-Language", tc.accept)
+		w2 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w2, r2)
+		if w2.Code != http.StatusNotFound || !strings.Contains(w2.Body.String(), tc.wantCA) {
+			t.Errorf("ca.crt 404 (%s) = %d %s, want %q", tc.accept, w2.Code, w2.Body.String(), tc.wantCA)
+		}
+
+		// RTC peer_offline 404
+		sigBody := fmt.Sprintf(`{"from":%q,"to":"offline-peer","type":"invite"}`, peerA.Info.ID)
+		r3 := httptest.NewRequest(http.MethodPost, "/api/rtc/signal", strings.NewReader(sigBody))
+		r3.RemoteAddr = "127.0.0.1:58004"
+		r3.Header.Set("Content-Type", "application/json")
+		r3.Header.Set("Accept-Language", tc.accept)
+		w3 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w3, r3)
+		if w3.Code != http.StatusNotFound || !strings.Contains(w3.Body.String(), tc.wantRTC) {
+			t.Errorf("rtc 404 (%s) = %d %s, want %q", tc.accept, w3.Code, w3.Body.String(), tc.wantRTC)
+		}
+	}
 }

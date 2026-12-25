@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/bailicode/lan-beam/internal/i18n"
 	"github.com/bailicode/lan-beam/internal/share"
 )
 
@@ -15,8 +16,9 @@ import (
 // Installer builds launch Setup.exe wizard; portable builds safely extract LanBeam.exe and
 // swap it in place via a hidden UTF-8-BOM PowerShell helper while preserving data/.
 func InstallDownloadedUpdate(req share.UpdateInstallRequest, origArgs []string, beforeExit func(), quitApp func()) error {
+	lang := currentDesktopLanguage()
 	if _, err := os.Stat(req.FilePath); err != nil {
-		return fmt.Errorf("更新安装包不存在: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.update_pkg_missing"), err)
 	}
 
 	if !req.Portable {
@@ -26,7 +28,7 @@ func InstallDownloadedUpdate(req share.UpdateInstallRequest, origArgs []string, 
 		cmd := exec.Command(req.FilePath)
 		cmd.Dir = filepath.Dir(req.FilePath)
 		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("启动安装向导失败: %w", err)
+			return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.launch_installer"), err)
 		}
 		if quitApp != nil {
 			quitApp()
@@ -36,11 +38,11 @@ func InstallDownloadedUpdate(req share.UpdateInstallRequest, origArgs []string, 
 
 	exePath, err := os.Executable()
 	if err != nil || exePath == "" {
-		return fmt.Errorf("定位当前程序路径失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.locate_app_path"), err)
 	}
 	stagingDir, err := os.MkdirTemp("", "lanbeam-apply-*")
 	if err != nil {
-		return fmt.Errorf("创建更新暂存目录失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.create_update_staging"), err)
 	}
 	stagedExe := filepath.Join(stagingDir, "LanBeam.exe")
 	if err := ExtractPortableBinaryFromZip(req.FilePath, "LanBeam.exe", stagedExe); err != nil {
@@ -53,7 +55,7 @@ func InstallDownloadedUpdate(req share.UpdateInstallRequest, origArgs []string, 
 	bom := []byte{0xEF, 0xBB, 0xBF}
 	if err := os.WriteFile(scriptPath, append(bom, []byte(scriptContent)...), 0o600); err != nil {
 		_ = os.RemoveAll(stagingDir)
-		return fmt.Errorf("写入替换脚本失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.write_replace_script"), err)
 	}
 
 	if beforeExit != nil {
@@ -61,7 +63,7 @@ func InstallDownloadedUpdate(req share.UpdateInstallRequest, origArgs []string, 
 	}
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", scriptPath)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动便携版替换脚本失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.launch_replace_script"), err)
 	}
 	if quitApp != nil {
 		quitApp()

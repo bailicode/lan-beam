@@ -191,6 +191,7 @@ func NewManager(opts Options, enableHostAPI bool, actions HostActions) (*Manager
 			LastCheckAt:     norm.LastUpdateCheckAt,
 			CheckDay:        norm.UpdateCheckDay,
 			CheckCountToday: norm.UpdateCheckCountToday,
+			LanguageFn:      m.effectiveLang,
 			ActivityFn:      m.activitySnapshot,
 			OnStateChanged: func(st UpdateState) {
 				m.mu.RLock()
@@ -868,6 +869,7 @@ func (m *Manager) SetLanguage(lang string) (HostStatus, error) {
 		m.opts.Title = i18n.DefaultTitle(norm)
 	}
 	srv := m.server
+	tm := m.tlsMgr
 	title := m.opts.Title
 	if srv != nil {
 		srv.SetLanguage(norm, title)
@@ -876,6 +878,10 @@ func (m *Manager) SetLanguage(lang string) (HostStatus, error) {
 	savedOpts := m.opts
 	onConfigChanged := m.actions.OnConfigChanged
 	m.mu.Unlock()
+
+	if tm != nil {
+		tm.SetLanguage(norm)
+	}
 
 	if srv != nil {
 		srv.Broadcast("host.status", map[string]any{
@@ -1874,21 +1880,21 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodGet && r.URL.Path == "/api/host/update/status":
 		if m.updater == nil {
-			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.update_unavailable"))
 			return
 		}
 		writeJSON(w, http.StatusOK, m.updater.State())
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/check":
 		if m.updater == nil {
-			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.update_unavailable"))
 			return
 		}
 		writeJSON(w, http.StatusOK, m.updater.Check(r.Context(), true))
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/download":
 		if m.updater == nil {
-			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.update_unavailable"))
 			return
 		}
 		baseCtx := m.baseCtx
@@ -1904,7 +1910,7 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/install":
 		if m.updater == nil {
-			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.update_unavailable"))
 			return
 		}
 		req, err := m.updater.PreparedInstallRequest()
@@ -1913,7 +1919,7 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if m.actions.InstallUpdate == nil {
-			writeJSONError(w, http.StatusNotImplemented, "当前环境不支持自动安装更新")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.install_update_unsupported"))
 			return
 		}
 		st := m.updater.MarkInstalling()
@@ -1926,7 +1932,7 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/skip":
 		if m.updater == nil {
-			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.update_unavailable"))
 			return
 		}
 		var req struct {

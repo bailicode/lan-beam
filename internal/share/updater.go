@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const (
@@ -147,6 +149,7 @@ type UpdateServiceConfig struct {
 	CheckDay        string
 	CheckCountToday int
 	NowFn           func() time.Time
+	LanguageFn      func() string
 	ActivityFn      func() (inFlight int, lastActivity time.Time, inTray bool, paused bool)
 	OnStateChanged  func(UpdateState)
 	OnMetaChanged   func(UpdateMeta)
@@ -618,6 +621,18 @@ func (u *UpdateService) now() time.Time {
 	return time.Now()
 }
 
+func (u *UpdateService) lang() string {
+	u.mu.Lock()
+	fn := u.cfg.LanguageFn
+	u.mu.Unlock()
+	if fn != nil {
+		if l := strings.TrimSpace(fn()); l != "" {
+			return i18n.Resolve(l)
+		}
+	}
+	return i18n.Resolve("")
+}
+
 func (u *UpdateService) newHTTPClient(timeout time.Duration) *http.Client {
 	u.mu.Lock()
 	allowLoopback := u.cfg.AllowLoopback
@@ -636,10 +651,10 @@ func (u *UpdateService) newHTTPClient(timeout time.Duration) *http.Client {
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxUpdateRedirects {
-				return errors.New("更新下载重定向次数过多")
+				return errors.New(i18n.T(u.lang(), "server.update.err.too_many_redirects"))
 			}
 			if !IsAllowedUpdateURL(req.URL.String(), allowLoopback) {
-				return fmt.Errorf("已拦截非白名单更新地址: %s", req.URL.Host)
+				return errors.New(i18n.T(u.lang(), "server.update.err.blocked_host", req.URL.Host))
 			}
 			return nil
 		},
@@ -861,7 +876,7 @@ func (u *UpdateService) Check(ctx context.Context, manual bool) UpdateState {
 	}()
 
 	if !IsAllowedUpdateURL(apiURL, allowLoopback) {
-		return u.finishCheckFailure(manual, "更新源地址不在允许列表内", false)
+		return u.finishCheckFailure(manual, i18n.T(u.lang(), "server.update.err.disallowed_source"), false)
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -879,7 +894,7 @@ func (u *UpdateService) Check(ctx context.Context, manual bool) UpdateState {
 	client := u.newHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return u.finishCheckFailure(manual, "无法连接更新服务，请稍后再试", true)
+		return u.finishCheckFailure(manual, i18n.T(u.lang(), "server.update.err.connect_failed"), true)
 	}
 	defer resp.Body.Close()
 
@@ -903,20 +918,21 @@ func (u *UpdateService) Check(ctx context.Context, manual bool) UpdateState {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		msg := fmt.Sprintf("检查更新失败 (HTTP %d)", resp.StatusCode)
+		lang := u.lang()
+		msg := i18n.T(lang, "server.update.err.check_http", resp.StatusCode)
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-			msg = "检查更新过于频繁（GitHub 接口限流），请稍后再试"
+			msg = i18n.T(lang, "server.update.err.rate_limited")
 		}
 		return u.finishCheckFailure(manual, msg, true)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return u.finishCheckFailure(manual, "读取更新信息失败", true)
+		return u.finishCheckFailure(manual, i18n.T(u.lang(), "server.update.err.read_response"), true)
 	}
 	var releases []githubRelease
 	if err := json.Unmarshal(body, &releases); err != nil {
-		return u.finishCheckFailure(manual, "解析更新信息失败", true)
+		return u.finishCheckFailure(manual, i18n.T(u.lang(), "server.update.err.parse_response"), true)
 	}
 
 	newETag := strings.TrimSpace(resp.Header.Get("ETag"))
@@ -1016,6 +1032,7 @@ func (u *UpdateService) finishCheckFailure(manual bool, msg string, recordAttemp
 
 // StartDownload downloads the matched release asset and verifies its full SHA-256 against SHA256SUMS.txt.
 func (u *UpdateService) StartDownload(parentCtx context.Context) (UpdateState, error) {
+	lang := u.lang()
 	u.mu.Lock()
 	if u.downloading {
 		st := u.state
@@ -1024,16 +1041,16 @@ func (u *UpdateService) StartDownload(parentCtx context.Context) (UpdateState, e
 	}
 	if !u.state.Available || u.assetURL == "" {
 		u.mu.Unlock()
-		return u.State(), errors.New("当前没有可下载的新版本")
+		return u.State(), errors.New(i18n.T(lang, "server.update.err.no_update"))
 	}
 	if u.sumsURL == "" {
 		u.mu.Unlock()
-		return u.State(), errors.New("该版本缺少 SHA256SUMS.txt 校验文件，请前往发布页手动下载")
+		return u.State(), errors.New(i18n.T(lang, "server.update.err.missing_checksums"))
 	}
 	assetName := sanitizeAssetFileName(u.state.AssetName)
 	if assetName == "" {
 		u.mu.Unlock()
-		return u.State(), errors.New("更新安装包文件名非法")
+		return u.State(), errors.New(i18n.T(lang, "server.update.err.invalid_asset_name"))
 	}
 	assetURL := u.assetURL
 	sumsURL := u.sumsURL
@@ -1042,7 +1059,7 @@ func (u *UpdateService) StartDownload(parentCtx context.Context) (UpdateState, e
 	curVer := u.state.CurrentVersion
 	if !IsAllowedUpdateURL(assetURL, allowLoopback) || !IsAllowedUpdateURL(sumsURL, allowLoopback) {
 		u.mu.Unlock()
-		return u.State(), errors.New("更新下载地址不在允许域名白名单内")
+		return u.State(), errors.New(i18n.T(lang, "server.update.err.disallowed_download_url"))
 	}
 
 	dlCtx, cancel := context.WithCancel(parentCtx)
@@ -1093,31 +1110,31 @@ func (u *UpdateService) runDownload(ctx context.Context, cancel context.CancelFu
 	// 1. Download and parse SHA256SUMS.txt first (fail closed).
 	sumsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
 	if err != nil {
-		fail("创建校验请求失败")
+		fail(i18n.T(u.lang(), "server.update.err.checksum_req_failed"))
 		return
 	}
 	sumsReq.Header.Set("User-Agent", "LanBeam/"+curVer)
 	sumsResp, err := client.Do(sumsReq)
 	if err != nil {
-		fail("下载 SHA256SUMS.txt 校验文件失败: " + err.Error())
+		fail(i18n.T(u.lang(), "server.update.err.checksum_download_failed", err.Error()))
 		return
 	}
 	sumsData, sumsErr := io.ReadAll(io.LimitReader(sumsResp.Body, maxSHA256SumsBytes))
 	_ = sumsResp.Body.Close()
 	if sumsResp.StatusCode != http.StatusOK || sumsErr != nil {
-		fail(fmt.Sprintf("获取 SHA256SUMS.txt 失败 (HTTP %d)", sumsResp.StatusCode))
+		fail(i18n.T(u.lang(), "server.update.err.checksum_http", sumsResp.StatusCode))
 		return
 	}
 	sumsMap := parseSHA256Sums(sumsData)
 	expectedHash, ok := sumsMap[assetName]
 	if !ok {
-		fail(fmt.Sprintf("SHA256SUMS.txt 中未找到 %s 的校验值", assetName))
+		fail(i18n.T(u.lang(), "server.update.err.checksum_missing_entry", assetName))
 		return
 	}
 
 	// 2. Prepare temp .part file inside cache dir.
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		fail("创建更新缓存目录失败: " + err.Error())
+		fail(i18n.T(u.lang(), "server.update.err.cache_dir_failed", err.Error()))
 		return
 	}
 	finalPath := filepath.Join(cacheDir, assetName)
@@ -1126,18 +1143,18 @@ func (u *UpdateService) runDownload(ctx context.Context, cancel context.CancelFu
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
 	if err != nil {
-		fail("创建下载请求失败")
+		fail(i18n.T(u.lang(), "server.update.err.download_req_failed"))
 		return
 	}
 	req.Header.Set("User-Agent", "LanBeam/"+curVer)
 	resp, err := client.Do(req)
 	if err != nil {
-		fail("下载安装包失败: " + err.Error())
+		fail(i18n.T(u.lang(), "server.update.err.download_failed", err.Error()))
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		fail(fmt.Sprintf("下载安装包失败 (HTTP %d)", resp.StatusCode))
+		fail(i18n.T(u.lang(), "server.update.err.download_http", resp.StatusCode))
 		return
 	}
 
@@ -1150,7 +1167,7 @@ func (u *UpdateService) runDownload(ctx context.Context, cancel context.CancelFu
 
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		fail("创建临时更新文件失败: " + err.Error())
+		fail(i18n.T(u.lang(), "server.update.err.temp_file_failed", err.Error()))
 		return
 	}
 
@@ -1167,13 +1184,13 @@ func (u *UpdateService) runDownload(ctx context.Context, cancel context.CancelFu
 			if written > maxUpdateAssetBytes {
 				_ = f.Close()
 				_ = os.Remove(partPath)
-				fail("更新包体积超出安全上限")
+				fail(i18n.T(u.lang(), "server.update.err.package_too_large"))
 				return
 			}
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				_ = f.Close()
 				_ = os.Remove(partPath)
-				fail("写入更新包失败: " + wErr.Error())
+				fail(i18n.T(u.lang(), "server.update.err.write_failed", wErr.Error()))
 				return
 			}
 			_, _ = hasher.Write(buf[:n])
@@ -1196,13 +1213,13 @@ func (u *UpdateService) runDownload(ctx context.Context, cancel context.CancelFu
 		if rErr != nil {
 			_ = f.Close()
 			_ = os.Remove(partPath)
-			fail("下载中断: " + rErr.Error())
+			fail(i18n.T(u.lang(), "server.update.err.download_interrupted", rErr.Error()))
 			return
 		}
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(partPath)
-		fail("保存更新包失败: " + err.Error())
+		fail(i18n.T(u.lang(), "server.update.err.save_failed", err.Error()))
 		return
 	}
 
@@ -1221,14 +1238,14 @@ func (u *UpdateService) runDownload(ctx context.Context, cancel context.CancelFu
 	actualHash := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(actualHash, expectedHash) {
 		_ = os.Remove(partPath)
-		fail("更新包 SHA-256 校验失败，已自动丢弃（防止损坏或篡改）")
+		fail(i18n.T(u.lang(), "server.update.err.sha256_mismatch"))
 		return
 	}
 
 	_ = os.Remove(finalPath)
 	if err := os.Rename(partPath, finalPath); err != nil {
 		_ = os.Remove(partPath)
-		fail("移动更新包失败: " + err.Error())
+		fail(i18n.T(u.lang(), "server.update.err.move_failed", err.Error()))
 		return
 	}
 
@@ -1250,16 +1267,17 @@ func (u *UpdateService) runDownload(ctx context.Context, cancel context.CancelFu
 
 // PreparedInstallRequest returns the verified downloaded package info ready for install.
 func (u *UpdateService) PreparedInstallRequest() (UpdateInstallRequest, error) {
+	lang := u.lang()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.state.Status != "ready" || !u.state.Downloaded || u.downloadPath == "" {
-		return UpdateInstallRequest{}, errors.New("更新包尚未下载或校验完成")
+		return UpdateInstallRequest{}, errors.New(i18n.T(lang, "server.update.err.not_ready_to_install"))
 	}
 	if _, err := os.Stat(u.downloadPath); err != nil {
 		u.state.Downloaded = false
 		u.state.Status = "available"
 		u.downloadPath = ""
-		return UpdateInstallRequest{}, errors.New("已下载的更新包不存在，请重新下载")
+		return UpdateInstallRequest{}, errors.New(i18n.T(lang, "server.update.err.downloaded_missing"))
 	}
 	return UpdateInstallRequest{
 		Version:   u.state.LatestVersion,

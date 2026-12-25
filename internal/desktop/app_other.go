@@ -47,6 +47,11 @@ func Run(ctx context.Context, opts RunOptions) error {
 	if opts.Manager == nil {
 		return nil
 	}
+	setCurrentDesktopLanguage(opts.Manager.Status().Language)
+	opts.Manager.SetStatusChangedHook(func(st share.HostStatus) {
+		setCurrentDesktopLanguage(st.Language)
+	})
+	defer opts.Manager.SetStatusChangedHook(nil)
 	_ = share.OpenBrowser(opts.Manager.HostLocalURL())
 
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
