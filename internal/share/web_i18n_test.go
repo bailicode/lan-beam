@@ -30,6 +30,25 @@ func extractHTMLI18nKeys(html string) []string {
 	return keys
 }
 
+func extractJSI18nKeys(js string) []string {
+	re := regexp.MustCompile(`\bt\(\s*'([a-zA-Z0-9_.-]+)'`)
+	matches := re.FindAllStringSubmatch(js, -1)
+	seen := make(map[string]struct{}, len(matches))
+	keys := make([]string, 0, len(matches))
+	for _, m := range matches {
+		k := strings.TrimSpace(m[1])
+		if k == "" {
+			continue
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func sliceDictBlocks(js string) (zhBlock, jaBlock, enBlock string, ok bool) {
 	dictsIdx := strings.Index(js, "const DICTS = {")
 	if dictsIdx < 0 {
@@ -58,12 +77,13 @@ func TestEmbeddedWebI18nGuardrails(t *testing.T) {
 
 	i18nIdx := strings.Index(indexHTML, `<script src="i18n.js"></script>`)
 	sensIdx := strings.Index(indexHTML, `<script src="sensitive.js"></script>`)
+	rtcIdx := strings.Index(indexHTML, `<script src="webrtc.js"></script>`)
 	appIdx := strings.Index(indexHTML, `<script src="app.js"></script>`)
-	if i18nIdx < 0 || sensIdx < 0 || appIdx < 0 {
-		t.Fatalf("missing script tags in index.html (i18n=%d sensitive=%d app=%d)", i18nIdx, sensIdx, appIdx)
+	if i18nIdx < 0 || sensIdx < 0 || rtcIdx < 0 || appIdx < 0 {
+		t.Fatalf("missing script tags in index.html (i18n=%d sensitive=%d webrtc=%d app=%d)", i18nIdx, sensIdx, rtcIdx, appIdx)
 	}
-	if !(i18nIdx < sensIdx && sensIdx < appIdx) {
-		t.Fatalf("script load order must be i18n.js -> sensitive.js -> app.js (got %d, %d, %d)", i18nIdx, sensIdx, appIdx)
+	if !(i18nIdx < sensIdx && sensIdx < rtcIdx && rtcIdx < appIdx) {
+		t.Fatalf("script load order must be i18n.js -> sensitive.js -> webrtc.js -> app.js (got %d, %d, %d, %d)", i18nIdx, sensIdx, rtcIdx, appIdx)
 	}
 
 	for _, needle := range []string{
@@ -78,6 +98,12 @@ func TestEmbeddedWebI18nGuardrails(t *testing.T) {
 		`Enter 发送`,
 		`Shift+Enter 换行`,
 		`LanBeam · 局域网快传`,
+		`data-i18n="update.titleDefault"`,
+		`data-i18n="p2p.title"`,
+		`data-i18n="settings.https"`,
+		`data-i18n="settings.autoUpdate"`,
+		`data-i18n="hostQr.httpsEnabled"`,
+		`data-i18n="qr.httpsEnabled"`,
 	} {
 		if !strings.Contains(indexHTML, needle) {
 			t.Errorf("embedded index.html missing %q", needle)
@@ -95,8 +121,8 @@ func TestEmbeddedWebI18nGuardrails(t *testing.T) {
 	}
 
 	htmlKeys := extractHTMLI18nKeys(indexHTML)
-	if len(htmlKeys) < 80 {
-		t.Fatalf("expected at least 80 data-i18n* keys in index.html, got %d", len(htmlKeys))
+	if len(htmlKeys) < 115 {
+		t.Fatalf("expected at least 115 data-i18n* keys in index.html, got %d", len(htmlKeys))
 	}
 	for _, key := range htmlKeys {
 		needle := "'" + key + "':"
@@ -109,6 +135,35 @@ func TestEmbeddedWebI18nGuardrails(t *testing.T) {
 		if !strings.Contains(enBlock, needle) {
 			t.Errorf("web/i18n.js en dict missing HTML key %q", key)
 		}
+	}
+
+	rtcBytes, err := webFS.ReadFile("web/webrtc.js")
+	if err != nil {
+		t.Fatalf("read embedded webrtc.js: %v", err)
+	}
+	rtcJS := string(rtcBytes)
+	if !strings.Contains(rtcJS, "LanBeamI18n") {
+		t.Errorf("embedded webrtc.js missing LanBeamI18n wiring")
+	}
+	rtcKeys := extractJSI18nKeys(rtcJS)
+	if len(rtcKeys) < 18 {
+		t.Fatalf("expected at least 18 t('...') keys in webrtc.js, got %d", len(rtcKeys))
+	}
+	for _, key := range rtcKeys {
+		needle := "'" + key + "':"
+		if !strings.Contains(zhBlock, needle) {
+			t.Errorf("web/i18n.js zh-CN dict missing webrtc.js key %q", key)
+		}
+		if !strings.Contains(jaBlock, needle) {
+			t.Errorf("web/i18n.js ja dict missing webrtc.js key %q", key)
+		}
+		if !strings.Contains(enBlock, needle) {
+			t.Errorf("web/i18n.js en dict missing webrtc.js key %q", key)
+		}
+	}
+	cjkRe := regexp.MustCompile(`[\x{4e00}-\x{9fa5}]`)
+	if cjkRe.MatchString(rtcJS) {
+		t.Errorf("embedded webrtc.js still contains hardcoded CJK text")
 	}
 
 	appBytes, err := webFS.ReadFile("web/app.js")
@@ -163,6 +218,7 @@ func TestWebI18nDictionariesAndHelpersWithNode(t *testing.T) {
 	script := `
 const assert = require('assert');
 const fs = require('fs');
+const vm = require('vm');
 const i18n = require('./web/i18n.js');
 
 assert.deepStrictEqual(i18n.SUPPORTED, ['zh-CN', 'ja', 'en']);
@@ -170,7 +226,7 @@ assert.strictEqual(i18n.STORAGE_KEY, 'lanbeam_lang');
 
 const langs = ['zh-CN', 'ja', 'en'];
 const baseKeys = Object.keys(i18n.DICTS['zh-CN']).sort();
-assert.ok(baseKeys.length >= 180, 'expected >= 180 i18n keys, got ' + baseKeys.length);
+assert.ok(baseKeys.length >= 280, 'expected >= 280 i18n keys, got ' + baseKeys.length);
 
 const placeholderRe = /\{([a-zA-Z0-9_]+)\}/g;
 function extractPlaceholders(str) {
@@ -206,7 +262,7 @@ const htmlKeyRe = /data-i18n(?:-(?:title|placeholder|aria-label|alt))?="([^"]+)"
 let hm;
 const htmlKeys = new Set();
 while ((hm = htmlKeyRe.exec(html)) !== null) htmlKeys.add(hm[1]);
-assert.ok(htmlKeys.size >= 80, 'expected >= 80 HTML i18n keys');
+assert.ok(htmlKeys.size >= 115, 'expected >= 115 HTML i18n keys, got ' + htmlKeys.size);
 for (const k of htmlKeys) {
   for (const lang of langs) {
     assert.ok(Object.prototype.hasOwnProperty.call(i18n.DICTS[lang], k), 'missing HTML key ' + k + ' in ' + lang);
@@ -215,15 +271,75 @@ for (const k of htmlKeys) {
 
 // Every static t('...') key in app.js must exist in all dicts.
 const appJs = fs.readFileSync('./web/app.js', 'utf8');
+new vm.Script(appJs, { filename: 'app.js' });
 const appKeyRe = /\bt\(\s*'([a-zA-Z0-9_.-]+)'/g;
 let am;
 const appKeys = new Set();
 while ((am = appKeyRe.exec(appJs)) !== null) appKeys.add(am[1]);
-assert.ok(appKeys.size >= 80, 'expected >= 80 app.js i18n keys');
+assert.ok(appKeys.size >= 130, 'expected >= 130 app.js i18n keys, got ' + appKeys.size);
 for (const k of appKeys) {
   for (const lang of langs) {
     assert.ok(Object.prototype.hasOwnProperty.call(i18n.DICTS[lang], k), 'missing app.js key ' + k + ' in ' + lang);
   }
+}
+
+// Every static t('...') key in webrtc.js must exist in all dicts, valid syntax, no CJK, no shadowing of t.
+const rtcJs = fs.readFileSync('./web/webrtc.js', 'utf8');
+new vm.Script(rtcJs, { filename: 'webrtc.js' });
+assert.strictEqual(/[\u4e00-\u9fa5]/.test(rtcJs), false, 'webrtc.js must not contain hardcoded CJK strings');
+assert.strictEqual(/\bvar\s+t\b/.test(rtcJs), false, 'webrtc.js must not shadow i18n helper t with var t');
+assert.strictEqual(/\bfunction\s+\w+\([^)]*\bt\b/.test(rtcJs), false, 'webrtc.js must not shadow i18n helper t in parameters');
+const rtcKeyRe = /\bt\(\s*'([a-zA-Z0-9_.-]+)'/g;
+let rm;
+const rtcKeys = new Set();
+while ((rm = rtcKeyRe.exec(rtcJs)) !== null) rtcKeys.add(rm[1]);
+assert.ok(rtcKeys.size >= 18, 'expected >= 18 webrtc.js i18n keys, got ' + rtcKeys.size);
+for (const k of rtcKeys) {
+  for (const lang of langs) {
+    assert.ok(Object.prototype.hasOwnProperty.call(i18n.DICTS[lang], k), 'missing webrtc.js key ' + k + ' in ' + lang);
+  }
+}
+
+// Verify webrtc.js works standalone (graceful fallback) AND localized via globalThis.LanBeamI18n.
+const rtcMod = require('./web/webrtc.js');
+delete globalThis.LanBeamI18n;
+{
+  const mgr = rtcMod.createRTCManager({
+    getClientId: () => 'me',
+    sendSignal: () => Promise.resolve(),
+  });
+  mgr.handleSignal({ from: 'p0', to: 'me', type: 'bye' });
+  const s0 = mgr.getSession('p0');
+  assert.strictEqual(s0.status, 'closed');
+  assert.strictEqual(s0.errorKey, 'p2p.err.peerDisconnected');
+  assert.strictEqual(s0.error, 'p2p.err.peerDisconnected');
+}
+globalThis.LanBeamI18n = i18n;
+try {
+  const mgr = rtcMod.createRTCManager({
+    getClientId: () => 'me',
+    sendSignal: () => Promise.resolve(),
+  });
+  i18n.setLang('zh-CN');
+  mgr.handleSignal({ from: 'p1', to: 'me', type: 'bye', fromName: 'Phone' });
+  const s1 = mgr.getSession('p1');
+  assert.strictEqual(s1.errorKey, 'p2p.err.peerDisconnected');
+  assert.strictEqual(s1.error, '对方已断开直连');
+
+  i18n.setLang('ja');
+  mgr.handleSignal({ from: 'p2', to: 'me', type: 'reject', fromName: 'iPad' });
+  const s2 = mgr.getSession('p2');
+  assert.strictEqual(s2.errorKey, 'p2p.err.peerRejected');
+  assert.strictEqual(s2.error, '相手が直接接続の招待を拒否しました');
+  assert.strictEqual(i18n.t(s1.errorKey), '相手が直接接続を切断しました');
+
+  i18n.setLang('en');
+  mgr.disconnect('p2');
+  assert.strictEqual(s2.errorKey, 'p2p.err.disconnected');
+  assert.strictEqual(s2.error, 'Disconnected P2P direct link');
+  assert.strictEqual(i18n.t(s1.errorKey), 'Peer disconnected direct link');
+} finally {
+  delete globalThis.LanBeamI18n;
 }
 
 // normalizeLang
@@ -291,7 +407,7 @@ assert.strictEqual(formatDirStats(1, 4), '1 文件夹 · 4 文件');
 i18n.setLang('ja');
 assert.strictEqual(formatDirStats(1, 4), '1 フォルダ · 4 ファイル');
 
-console.log('OK keys=' + baseKeys.length + ' html=' + htmlKeys.size + ' app=' + appKeys.size);
+console.log('OK keys=' + baseKeys.length + ' html=' + htmlKeys.size + ' app=' + appKeys.size + ' rtc=' + rtcKeys.size);
 `
 
 	cmd := exec.Command(nodePath, "-e", script)

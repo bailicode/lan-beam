@@ -84,11 +84,13 @@
     revealedSensitiveIds: new Set(),
     activeLangTrigger: null,
     activeP2PPeerId: '',
+    activeP2PPeerName: '',
     p2pSensitive: false,
     p2pRevealedIds: new Set(),
     p2pUnreadByPeer: {},
     updateState: null,
     autoInstallAfterDownload: false,
+    checkingUpdate: false,
   };
 
   // ---- Helpers ----
@@ -334,6 +336,15 @@
       const cfgLang = $('cfg-language');
       if (cfgLang) cfgLang.value = I18n.getLang();
     }
+    if (!$('p2p-modal').classList.contains('hidden')) {
+      renderP2PModal();
+    }
+    if (!$('about-modal').classList.contains('hidden')) {
+      const checkBtn = $('about-check-update-btn');
+      if (checkBtn) {
+        checkBtn.textContent = state.checkingUpdate ? t('update.checking') : t('about.checkUpdates');
+      }
+    }
     if (!$('preview-modal').classList.contains('hidden') && state.previewState) {
       const ps = state.previewState;
       $('preview-title').textContent = ps.att.name;
@@ -375,6 +386,7 @@
     }
     renderTransfers();
     renderAccessLogs();
+    renderUpdateUI();
     refreshOpenModalsOnLanguageChange();
   }
 
@@ -998,8 +1010,8 @@
         row.appendChild(el('button', {
           type: 'button',
           className: `btn btn-xs ${connected ? 'btn-primary' : 'btn-secondary'}`,
-          textContent: unread > 0 ? `⚡ 直连 (${unread})` : (connected ? '🔒 已直连' : '⚡ 直连'),
-          title: '建立 WebRTC 端到端加密直连（私聊 / 独立传文件，不经过服务端）',
+          textContent: unread > 0 ? t('p2p.peerBtnUnread', { count: unread }) : (connected ? t('p2p.peerBtnConnected') : t('p2p.peerBtn')),
+          title: t('p2p.peerBtnTitle'),
           onClick: (ev) => {
             ev.stopPropagation();
             $('peers-popover').classList.add('hidden');
@@ -1031,27 +1043,30 @@
       onInvite: (s) => {
         state.p2pUnreadByPeer[s.peerId] = (state.p2pUnreadByPeer[s.peerId] || 0) + 1;
         renderPeers(state.peers);
+        const peerLabel = (s && s.peerNameExplicit) ? s.peerName : ((s && s.peerName) || t('device.lanPeer'));
         if (state.activeP2PPeerId !== s.peerId || $('p2p-modal').classList.contains('hidden')) {
-          toast(`「${s.peerName}」请求点对点加密直连`, 'success');
-          openP2PModal(s.peerId, s.peerName, s.peerIP, false);
+          toast(t('p2p.toastInvite', { peer: peerLabel }), 'success');
+          openP2PModal(s.peerId, s.peerNameExplicit ? s.peerName : '', s.peerIP, false);
         } else {
           renderP2PModal();
         }
       },
       onChatMessage: (s, msg) => {
+        const peerLabel = (s && s.peerNameExplicit) ? s.peerName : ((s && s.peerName) || t('device.lanPeer'));
         if (msg.direction === 'in' && (state.activeP2PPeerId !== s.peerId || $('p2p-modal').classList.contains('hidden'))) {
           state.p2pUnreadByPeer[s.peerId] = (state.p2pUnreadByPeer[s.peerId] || 0) + 1;
           renderPeers(state.peers);
-          toast(`收到 ${s.peerName} 的点对点私聊`, 'success');
+          toast(t('p2p.toastChat', { peer: peerLabel }), 'success');
         }
         if (state.activeP2PPeerId === s.peerId) renderP2PModal();
       },
-      onFileOffer: (s, t) => {
+      onFileOffer: (s, tr) => {
+        const peerLabel = (s && s.peerNameExplicit) ? s.peerName : ((s && s.peerName) || t('device.lanPeer'));
         if (state.activeP2PPeerId !== s.peerId || $('p2p-modal').classList.contains('hidden')) {
           state.p2pUnreadByPeer[s.peerId] = (state.p2pUnreadByPeer[s.peerId] || 0) + 1;
           renderPeers(state.peers);
-          toast(`${s.peerName} 向你直传文件「${t.name}」`, 'success');
-          openP2PModal(s.peerId, s.peerName, s.peerIP, false);
+          toast(t('p2p.toastFileOffer', { peer: peerLabel, name: tr.name }), 'success');
+          openP2PModal(s.peerId, s.peerNameExplicit ? s.peerName : '', s.peerIP, false);
         } else {
           renderP2PModal();
         }
@@ -1060,7 +1075,7 @@
         if (state.activeP2PPeerId === s.peerId) renderP2PModal();
       },
       onFailed: (s, msg) => {
-        toast(msg, 'warning');
+        toast((s && s.errorKey) ? t(s.errorKey) : msg, 'warning');
         if (state.activeP2PPeerId === s.peerId) renderP2PModal();
       },
     })
@@ -1076,13 +1091,14 @@
 
   function openP2PModal(peerId, peerName, peerIP, autoConnect = false) {
     if (!rtcManager) {
-      toast('当前浏览器不支持 WebRTC', 'error');
+      toast(t('p2p.unsupported'), 'error');
       return;
     }
     state.activeP2PPeerId = peerId;
+    state.activeP2PPeerName = peerName || '';
     state.p2pUnreadByPeer[peerId] = 0;
     renderPeers(state.peers);
-    $('p2p-modal-title').textContent = `点对点加密直连 · ${peerName || '对端设备'}`;
+    $('p2p-modal-title').textContent = t('p2p.modalTitlePeer', { peer: peerName || t('p2p.defaultPeer') });
     $('p2p-modal').classList.remove('hidden');
     if (autoConnect) {
       rtcManager.connect(peerId, peerName, peerIP);
@@ -1094,15 +1110,17 @@
     if (!rtcManager || !state.activeP2PPeerId) return;
     const peerId = state.activeP2PPeerId;
     const s = rtcManager.getSession(peerId);
+    const peerLabel = state.activeP2PPeerName || ((s && s.peerNameExplicit) ? s.peerName : '') || t('p2p.defaultPeer');
+    $('p2p-modal-title').textContent = t('p2p.modalTitlePeer', { peer: peerLabel });
     const status = s ? s.status : 'idle';
     const badge = $('p2p-status-badge');
     const labels = {
-      idle: ['未连接', 'badge-info'],
-      inviting: [s && s.role === 'callee' ? '待接受邀请' : '等待对方接受...', 'badge-warn'],
-      connecting: ['正在建立 DTLS 加密直连...', 'badge-warn'],
-      connected: ['🔒 DTLS 已加密直连', 'badge-info'],
-      failed: ['直连失败', 'badge-danger'],
-      closed: ['已断开', 'badge-warn'],
+      idle: [t('p2p.status.idle'), 'badge-info'],
+      inviting: [s && s.role === 'callee' ? t('p2p.status.invitingCallee') : t('p2p.status.invitingCaller'), 'badge-warn'],
+      connecting: [t('p2p.status.connecting'), 'badge-warn'],
+      connected: [t('p2p.status.connected'), 'badge-info'],
+      failed: [t('p2p.status.failed'), 'badge-danger'],
+      closed: [t('p2p.status.closed'), 'badge-warn'],
     };
     const [txt, cls] = labels[status] || labels.idle;
     badge.textContent = txt;
@@ -1111,10 +1129,12 @@
     $('p2p-connect-btn').classList.toggle('hidden', status === 'connected' || status === 'connecting' || status === 'inviting');
     $('p2p-disconnect-btn').classList.toggle('hidden', !(status === 'connected' || status === 'connecting' || status === 'inviting'));
     $('p2p-fail-banner').classList.toggle('hidden', status !== 'failed');
-    if (status === 'failed' && s && s.error) $('p2p-fail-text').textContent = s.error;
+    if (status === 'failed') {
+      $('p2p-fail-text').textContent = (s && s.errorKey) ? t(s.errorKey) : ((s && s.error) ? s.error : t('p2p.failDefault'));
+    }
     $('p2p-invite-banner').classList.toggle('hidden', !(status === 'inviting' && s && s.role === 'callee'));
     if (s && s.role === 'callee' && status === 'inviting') {
-      $('p2p-invite-text').textContent = `「${s.peerName}」请求建立点对点加密直连`;
+      $('p2p-invite-text').textContent = t('p2p.inviteFromPeer', { peer: peerLabel });
     }
 
     const canSend = status === 'connected';
@@ -1140,7 +1160,7 @@
         actWrap.appendChild(el('button', {
           type: 'button',
           className: 'btn btn-xs btn-ghost',
-          textContent: revealed ? '隐藏' : '显示',
+          textContent: revealed ? t('common.hide') : t('common.show'),
           onClick: () => {
             if (state.p2pRevealedIds.has(msg.id)) state.p2pRevealedIds.delete(msg.id);
             else state.p2pRevealedIds.add(msg.id);
@@ -1151,13 +1171,13 @@
       actWrap.appendChild(el('button', {
         type: 'button',
         className: 'btn btn-xs btn-ghost',
-        textContent: '复制',
-        onClick: () => copyText(msg.text, isSens ? '已复制完整原文' : '已复制'),
+        textContent: t('common.copy'),
+        onClick: () => copyText(msg.text, isSens ? t('toast.copiedOriginal') : t('toast.copied')),
       }));
 
       msgList.appendChild(el('div', { className: `p2p-msg ${msg.direction === 'out' ? 'out' : 'in'}` },
         el('div', { className: 'p2p-msg-meta' },
-          el('span', { textContent: `${msg.direction === 'out' ? '我' : msg.sender} · ${formatTime(msg.createdAt)}` }),
+          el('span', { textContent: `${msg.direction === 'out' ? t('p2p.senderMe') : msg.sender} · ${formatTime(msg.createdAt)}` }),
           actWrap,
         ),
         pNode,
@@ -1166,64 +1186,67 @@
 
     const trList = $('p2p-transfers-list');
     trList.innerHTML = '';
-    for (const t of transfers) {
-      const pct = t.size > 0 ? Math.min(100, Math.round((t.loadedBytes / t.size) * 100)) : (t.status === 'done' ? 100 : 0);
-      const modeTag = t.storageMode === 'fsa' ? '直写磁盘' : (t.storageMode === 'opfs' ? 'OPFS暂存' : (t.storageMode === 'memory' ? '内存兜底' : 'P2P'));
+    for (const tr of transfers) {
+      const pct = tr.size > 0 ? Math.min(100, Math.round((tr.loadedBytes / tr.size) * 100)) : (tr.status === 'done' ? 100 : 0);
+      const modeTag = tr.storageMode === 'fsa'
+        ? t('p2p.mode.fsa')
+        : (tr.storageMode === 'opfs' ? t('p2p.mode.opfs') : (tr.storageMode === 'memory' ? t('p2p.mode.memory') : 'P2P'));
       let statText = '';
-      if (t.status === 'offered') statText = t.resumeHint > 0 ? `可从 ${formatBytes(t.resumeHint)} 断点续传` : '等待接受接收';
-      else if (t.status === 'offering') statText = '等待对方接收...';
-      else if (t.status === 'sending' || t.status === 'receiving') statText = `${modeTag} · ${pct}%${t.speed > 0 ? ' · ' + formatBytes(t.speed) + '/s' : ''}`;
-      else if (t.status === 'paused') statText = `已暂停 (${pct}%)`;
-      else if (t.status === 'done') statText = `已完成 · ${modeTag}`;
-      else if (t.status === 'canceled') statText = '已取消';
-      else statText = t.error || '传输失败';
+      if (tr.status === 'offered') statText = tr.resumeHint > 0 ? t('p2p.transfer.canResume', { size: formatBytes(tr.resumeHint) }) : t('p2p.transfer.waitAccept');
+      else if (tr.status === 'offering') statText = t('p2p.transfer.waitPeerAccept');
+      else if (tr.status === 'sending' || tr.status === 'receiving') statText = `${modeTag} · ${pct}%${tr.speed > 0 ? ' · ' + formatBytes(tr.speed) + '/s' : ''}`;
+      else if (tr.status === 'paused') statText = t('transfer.pausedPct', { pct });
+      else if (tr.status === 'done') statText = t('p2p.transfer.doneMode', { mode: modeTag });
+      else if (tr.status === 'canceled') statText = t('transfer.canceled');
+      else statText = (tr.errorKey ? t(tr.errorKey) : tr.error) || t('p2p.transfer.failed');
 
       const ctrls = el('div', { className: 'transfer-ctrl-group' });
-      if (t.status === 'offered' && t.direction === 'recv') {
+      if (tr.status === 'offered' && tr.direction === 'recv') {
         ctrls.appendChild(el('button', {
           type: 'button',
           className: 'btn btn-xs btn-primary',
-          textContent: t.resumeHint > 0 ? '续传接收' : '接受并保存',
-          onClick: () => rtcManager.acceptFile(peerId, t.id),
+          textContent: tr.resumeHint > 0 ? t('p2p.transfer.resumeRecv') : t('p2p.transfer.acceptSave'),
+          onClick: () => rtcManager.acceptFile(peerId, tr.id),
         }));
       }
-      if (t.status === 'sending' || t.status === 'receiving') {
+      if (tr.status === 'sending' || tr.status === 'receiving') {
         ctrls.appendChild(el('button', {
           type: 'button',
           className: 'btn btn-xs btn-ghost',
-          textContent: '暂停',
-          onClick: () => rtcManager.pauseTransfer(peerId, t.id),
+          textContent: t('common.pause'),
+          onClick: () => rtcManager.pauseTransfer(peerId, tr.id),
         }));
       }
-      if (t.status === 'paused') {
+      if (tr.status === 'paused') {
         ctrls.appendChild(el('button', {
           type: 'button',
           className: 'btn btn-xs btn-primary',
-          textContent: '继续',
-          onClick: () => rtcManager.resumeTransfer(peerId, t.id),
+          textContent: t('common.resume'),
+          onClick: () => rtcManager.resumeTransfer(peerId, tr.id),
         }));
       }
-      if (t.status !== 'done' && t.status !== 'canceled' && t.status !== 'error') {
+      if (tr.status !== 'done' && tr.status !== 'canceled' && tr.status !== 'error') {
         ctrls.appendChild(el('button', {
           type: 'button',
           className: 'btn btn-xs btn-ghost',
-          textContent: '取消',
-          onClick: () => rtcManager.cancelTransfer(peerId, t.id),
+          textContent: t('common.cancel'),
+          onClick: () => rtcManager.cancelTransfer(peerId, tr.id),
         }));
       }
 
+      const warnText = tr.warningKey ? t(tr.warningKey) : tr.warning;
       trList.appendChild(el('div', { className: 'p2p-transfer-card' },
         el('div', { className: 'transfer-row' },
-          el('span', { className: 'transfer-name', textContent: `${t.direction === 'send' ? '↑ ' : '↓ '}${t.name} (${formatBytes(t.size)})` }),
+          el('span', { className: 'transfer-name', textContent: `${tr.direction === 'send' ? '↑ ' : '↓ '}${tr.name} (${formatBytes(tr.size)})` }),
           ctrls,
         ),
         el('div', { className: 'progress-track' },
           el('div', {
-            className: `progress-fill ${t.status === 'done' ? 'done' : ''} ${t.status === 'paused' ? 'paused' : ''} ${t.status === 'error' || t.status === 'canceled' ? 'error' : ''}`,
+            className: `progress-fill ${tr.status === 'done' ? 'done' : ''} ${tr.status === 'paused' ? 'paused' : ''} ${tr.status === 'error' || tr.status === 'canceled' ? 'error' : ''}`,
             style: `width:${pct}%`,
           }),
         ),
-        el('div', { className: 'transfer-stats', textContent: statText + (t.warning ? ` · ⚠ ${t.warning}` : '') }),
+        el('div', { className: 'transfer-stats', textContent: statText + (warnText ? ` · ⚠ ${warnText}` : '') }),
       ));
     }
     const body = $('p2p-body');
@@ -1971,6 +1994,8 @@
       speed: 0,
       status: 'uploading', // uploading | paused | done | error | canceled
       error: '',
+      errorKey: '',
+      errorCode: '',
       resumable: false,
       uploadId: '',
       fileRef: null,
@@ -2033,16 +2058,18 @@
       if (itemTask.status === 'uploading') {
         const prefix = itemTask.totalFiles > 1 ? `${itemTask.doneFiles}/${itemTask.totalFiles} · ` : '';
         const spd = itemTask.speed > 0 ? ` · ${formatBytes(itemTask.speed)}/s` : '';
-        const resTag = itemTask.resumable ? '断点 · ' : '';
+        const resTag = itemTask.resumable ? t('transfer.resumablePrefix') : '';
         statText = `${resTag}${prefix}${pct}%${spd}`;
       } else if (itemTask.status === 'paused') {
-        statText = `已暂停 (${pct}%)`;
+        statText = t('transfer.pausedPct', { pct });
       } else if (itemTask.status === 'done') {
         statText = t('transfer.done');
       } else if (itemTask.status === 'canceled') {
         statText = t('transfer.canceled');
       } else {
-        statText = itemTask.error || t('transfer.failed');
+        statText = itemTask.errorKey
+          ? t(itemTask.errorKey)
+          : (itemTask.errorCode ? localizeServerError(itemTask.errorCode, itemTask.error, 0) : (itemTask.error || t('transfer.failed')));
       }
 
       let rightCtrl;
@@ -2050,7 +2077,7 @@
         rightCtrl = el('div', { className: 'transfer-ctrl-group' },
           itemTask.resumable ? el('button', {
             className: 'btn btn-xs btn-ghost',
-            textContent: '暂停',
+            textContent: t('common.pause'),
             onClick: () => pauseTransfer(itemTask),
           }) : null,
           el('button', {
@@ -2063,7 +2090,7 @@
         rightCtrl = el('div', { className: 'transfer-ctrl-group' },
           el('button', {
             className: 'btn btn-xs btn-primary',
-            textContent: '继续',
+            textContent: t('common.resume'),
             onClick: () => resumeTransfer(itemTask),
           }),
           el('button', {
@@ -2158,12 +2185,14 @@
         task.xhrs.delete(xhr);
         const err = new Error(t('error.networkInterrupted'));
         err.transient = true;
+        err.i18nKey = 'error.networkInterrupted';
         reject(err);
       };
       xhr.onabort = () => {
         task.xhrs.delete(xhr);
         const err = new Error(t('transfer.canceled'));
         err.aborted = true;
+        err.i18nKey = 'transfer.canceled';
         reject(err);
       };
       xhr.send(body);
@@ -2178,6 +2207,8 @@
     task.dir = dir || '';
     task.status = 'uploading';
     task.error = '';
+    task.errorKey = '';
+    task.errorCode = '';
     task.lastTime = Date.now();
     task.lastLoaded = task.loadedBytes || 0;
     renderTransfers();
@@ -2210,7 +2241,7 @@
 
       if (initRes.resumed && baseUploaded > 0 && file.size > 0) {
         const pct = Math.min(99, Math.round((baseUploaded / file.size) * 100));
-        toast(`已从断点 ${pct}% 续传「${file.name}」`, 'success');
+        toast(t('toast.resumableResumed', { pct, name: file.name }), 'success');
       }
       task.loadedBytes = baseUploaded;
       task.lastLoaded = baseUploaded;
@@ -2296,14 +2327,18 @@
         task.status = 'paused';
         task.speed = 0;
         task.error = err.message;
+        task.errorKey = err.i18nKey || '';
+        task.errorCode = err.code || '';
         renderTransfers();
-        toast(`${file.name} 已暂停，点击「继续」可断点续传（${err.message}）`, 'warning');
+        toast(t('toast.resumablePaused', { name: file.name, error: err.message }), 'warning');
       } else {
         task.status = 'error';
         task.speed = 0;
         task.error = err.message;
+        task.errorKey = err.i18nKey || '';
+        task.errorCode = err.code || '';
         renderTransfers();
-        toast(`${file.name} 上传失败: ${err.message}`, 'error');
+        toast(t('toast.fileUploadFailed', { name: file.name, error: err.message }), 'error');
       }
     }
   }
@@ -2364,6 +2399,8 @@
         if (task.status !== 'canceled') {
           task.status = 'error';
           task.error = err.message;
+          task.errorKey = err.i18nKey || '';
+          task.errorCode = err.code || '';
           renderTransfers();
           toast(t('toast.fileUploadFailed', { name: file.name, error: err.message }), 'error');
         }
@@ -2439,6 +2476,8 @@
       if (task.status !== 'canceled') {
         task.status = 'error';
         task.error = err.message;
+        task.errorKey = err.i18nKey || '';
+        task.errorCode = err.code || '';
         renderTransfers();
         toast(t('toast.folderUploadFailed', { error: err.message }), 'error');
       }
@@ -2737,23 +2776,25 @@
       const ver = u.latestVersion ? `v${u.latestVersion}` : '';
       if (u.status === 'downloading') {
         const pct = u.totalBytes > 0 ? Math.min(100, Math.round((u.downloadedBytes / u.totalBytes) * 100)) : 0;
-        txt.textContent = `⬇ 下载更新 ${pct}%`;
+        txt.textContent = t('update.btnDownloading', { pct });
       } else if (u.status === 'verifying') {
-        txt.textContent = '🔍 校验安装包...';
+        txt.textContent = t('update.btnVerifying');
       } else if (u.status === 'ready') {
-        txt.textContent = `✔ 安装 ${ver}`;
+        txt.textContent = ver ? t('update.btnReadyVer', { version: ver }) : t('update.btnReady');
       } else if (u.status === 'installing') {
-        txt.textContent = '⏳ 正在安装...';
+        txt.textContent = t('update.btnInstalling');
       } else {
-        txt.textContent = `⬆ 新版本 ${ver}`.trim();
+        txt.textContent = ver ? t('update.btnAvailableVer', { version: ver }) : t('update.btnDefault');
       }
     }
 
     const modal = $('host-update-modal');
     if (!modal || modal.classList.contains('hidden') || !u) return;
-    $('host-update-title').textContent = u.latestVersion ? `发现新版本 v${u.latestVersion}` : '软件更新';
-    $('update-mode-pill').textContent = u.portable ? '绿色便携版' : '安装版';
-    $('update-version-compare').textContent = `v${u.currentVersion || '-'} → v${u.latestVersion || '-'}${u.prerelease ? ' (预发布)' : ''}`;
+    $('host-update-title').textContent = u.latestVersion
+      ? t('update.titleVersion', { version: `v${u.latestVersion}` })
+      : t('update.titleGeneric');
+    $('update-mode-pill').textContent = u.portable ? t('update.modePortable') : t('update.modeInstaller');
+    $('update-version-compare').textContent = `v${u.currentVersion || '-'} → v${u.latestVersion || '-'}${u.prerelease ? t('update.prereleaseTag') : ''}`;
     const relLink = $('update-release-link');
     if (u.releaseUrl) {
       relLink.href = u.releaseUrl;
@@ -2761,7 +2802,7 @@
     } else {
       relLink.classList.add('hidden');
     }
-    $('update-notes').textContent = u.releaseNotes || '暂无更新说明';
+    $('update-notes').textContent = u.releaseNotes || t('update.noNotes');
 
     const progBox = $('update-progress-box');
     const progFill = $('update-progress-fill');
@@ -2772,13 +2813,18 @@
       const pct = u.totalBytes > 0 ? Math.min(100, Math.round((u.downloadedBytes / u.totalBytes) * 100)) : (u.status === 'ready' || u.status === 'installing' ? 100 : 0);
       progFill.style.width = `${pct}%`;
       if (u.status === 'downloading') {
-        progText.textContent = `正在下载 ${u.assetName || ''}：${formatBytes(u.downloadedBytes || 0)} / ${formatBytes(u.totalBytes || 0)} (${pct}%)`;
+        progText.textContent = t('update.progressDownloading', {
+          asset: u.assetName || 'LanBeam',
+          loaded: formatBytes(u.downloadedBytes || 0),
+          total: formatBytes(u.totalBytes || 0),
+          pct,
+        });
       } else if (u.status === 'verifying') {
-        progText.textContent = '正在校验官方 SHA256SUMS.txt 哈希...';
+        progText.textContent = t('update.progressVerifying');
       } else if (u.status === 'ready') {
-        progText.textContent = `校验通过（SHA-256），点击「立即安装」开始${u.portable ? '原地替换并重启' : '安装'}`;
+        progText.textContent = u.portable ? t('update.progressReadyPortable') : t('update.progressReadyInstaller');
       } else if (u.status === 'installing') {
-        progText.textContent = u.portable ? '正在退出并替换为新版本...' : '正在启动安装向导...';
+        progText.textContent = u.portable ? t('update.progressInstallingPortable') : t('update.progressInstallingInstaller');
       }
     }
 
@@ -2796,16 +2842,20 @@
     skipBtn.classList.toggle('hidden', u.status === 'downloading' || u.status === 'verifying' || u.status === 'installing');
     if (u.status === 'downloading' || u.status === 'verifying' || u.status === 'installing') {
       actionBtn.disabled = true;
-      actionBtn.textContent = u.status === 'verifying' ? '校验中...' : (u.status === 'installing' ? '正在安装...' : '下载中...');
+      actionBtn.textContent = u.status === 'verifying'
+        ? t('update.actionVerifying')
+        : (u.status === 'installing' ? t('update.actionInstalling') : t('update.actionDownloading'));
     } else if (u.status === 'ready') {
       actionBtn.disabled = false;
-      actionBtn.textContent = u.portable ? '立即替换并重启' : '立即安装';
+      actionBtn.textContent = u.portable ? t('update.actionReplaceRestart') : t('update.actionInstallNow');
     } else if (!u.canInstall) {
       actionBtn.disabled = true;
-      actionBtn.textContent = '缺少校验文件';
+      actionBtn.textContent = t('update.actionMissingChecksum');
     } else {
       actionBtn.disabled = false;
-      actionBtn.textContent = u.assetSize > 0 ? `下载并安装 (${formatBytes(u.assetSize)})` : '下载并安装';
+      actionBtn.textContent = u.assetSize > 0
+        ? t('update.downloadAndInstallSize', { size: formatBytes(u.assetSize) })
+        : t('update.downloadAndInstall');
     }
   }
 
@@ -2819,7 +2869,7 @@
       const st = await apiFetch('/api/host/update/install', { method: 'POST' });
       state.updateState = st;
       renderUpdateUI();
-      toast('正在启动更新安装...', 'success');
+      toast(t('update.toastInstalling'), 'success');
     } catch (err) {
       toast(err.message, 'error');
       await loadHostUpdateStatus();
@@ -3239,7 +3289,7 @@
         state.updateState = st;
         $('host-update-modal').classList.add('hidden');
         renderUpdateUI();
-        toast('已忽略该版本提醒', '');
+        toast(t('update.toastSkipped'), '');
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -3250,8 +3300,9 @@
         return;
       }
       const btn = $('about-check-update-btn');
+      state.checkingUpdate = true;
       btn.disabled = true;
-      btn.textContent = '检查中...';
+      btn.textContent = t('update.checking');
       try {
         const st = await apiFetch('/api/host/update/check', { method: 'POST' });
         state.updateState = st;
@@ -3260,15 +3311,16 @@
           $('about-modal').classList.add('hidden');
           openHostUpdateModal();
         } else if (st.status === 'error') {
-          toast(st.error || '检查更新失败', 'error');
+          toast(st.error || t('update.toastCheckFailed'), 'error');
         } else {
-          toast(`当前已是最新版本 (v${st.currentVersion || ''})`, 'success');
+          toast(t('update.toastUpToDate', { version: st.currentVersion || '' }), 'success');
         }
       } catch (err) {
         toast(err.message, 'error');
       } finally {
+        state.checkingUpdate = false;
         btn.disabled = false;
-        btn.textContent = '检查更新';
+        btn.textContent = t('about.checkUpdates');
       }
     });
     $('about-btn').addEventListener('click', openAboutModal);
@@ -3399,13 +3451,13 @@
         if ((res.portChanged || res.schemeChanged) && res.bootstrapUrl) {
           const isDesktopWebView = !!(window.chrome && window.chrome.webview);
           if (res.schemeChanged && isDesktopWebView) {
-            toast(res.status.https ? '已切换至 HTTPS，正在安全重载桌面窗口...' : '已切换至 HTTP，正在重载桌面窗口...', 'success');
+            toast(res.status.https ? t('toast.schemeSwitchedDesktopHttps') : t('toast.schemeSwitchedDesktopHttp'), 'success');
             // Let the native WebView2 shell wait for teardown and recreate with updated SPKI pins
             // instead of race-redirecting at 250ms; keep a long fallback redirect just in case.
             setTimeout(() => { window.location.href = res.bootstrapUrl; }, 5000);
             return;
           }
-          toast(res.schemeChanged ? `已切换至 ${res.status.https ? 'HTTPS' : 'HTTP'}，正在重新连接...` : t('toast.portSwitched', { port: res.status.port }), 'success');
+          toast(res.schemeChanged ? t('toast.schemeSwitched', { scheme: res.status.https ? 'HTTPS' : 'HTTP' }) : t('toast.portSwitched', { port: res.status.port }), 'success');
           setTimeout(() => { window.location.href = res.bootstrapUrl; }, 250);
           return;
         }
@@ -3643,7 +3695,7 @@
     $('p2p-fallback-btn').addEventListener('click', () => {
       $('p2p-modal').classList.add('hidden');
       if (isMobileViewport()) switchTab('stream');
-      toast('已切换回公屏实时收发流（经宿主机中转）', '');
+      toast(t('p2p.toastFallback'), '');
     });
     $('p2p-disconnect-btn').addEventListener('click', () => {
       if (rtcManager && state.activeP2PPeerId) rtcManager.disconnect(state.activeP2PPeerId);
@@ -3661,7 +3713,7 @@
       const text = input.value;
       if (!text.trim()) return;
       if (!rtcManager.sendChat(state.activeP2PPeerId, text, state.p2pSensitive)) {
-        toast('点对点直连尚未就绪', 'warning');
+        toast(t('p2p.toastNotReady'), 'warning');
         return;
       }
       input.value = '';

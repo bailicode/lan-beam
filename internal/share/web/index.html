@@ -112,8 +112,8 @@
           <span data-i18n="host.accessBtn">访问动态</span>
           <span id="host-access-badge" class="host-access-badge hidden">0</span>
         </button>
-        <button id="host-update-btn" type="button" class="btn btn-xs btn-update hidden" title="发现 LanBeam 新版本，点击查看更新并安装">
-          <span id="host-update-btn-text">⬆ 新版本</span>
+        <button id="host-update-btn" type="button" class="btn btn-xs btn-update hidden" data-i18n-title="update.btnTitle" title="发现 LanBeam 新版本，点击查看更新并安装">
+          <span id="host-update-btn-text" data-i18n="update.btnDefault">⬆ 新版本</span>
         </button>
         <button id="host-settings-btn" class="btn btn-xs btn-secondary" data-i18n="host.settingsBtn">服务设置</button>
         <button id="host-browser-btn" class="btn btn-xs btn-secondary" data-i18n="host.openBrowserBtn">浏览器打开</button>
@@ -275,8 +275,8 @@
             <button id="host-pin-toggle-btn" class="btn btn-xs btn-ghost" data-i18n="common.show">显示</button>
           </div>
           <div id="host-qr-tls-box" class="host-tls-box hidden">
-            <span>🔒 HTTPS 已启用</span>
-            <a id="host-qr-ca-link" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt">下载根证书</a>
+            <span data-i18n="hostQr.httpsEnabled">🔒 HTTPS 已启用</span>
+            <a id="host-qr-ca-link" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt" data-i18n="hostQr.downloadCa">下载根证书</a>
           </div>
           <div id="host-qr-fw-note" class="host-qr-fw-note hidden"></div>
         </div>
@@ -349,8 +349,8 @@
           </div>
         </div>
         <div id="qr-tls-row" class="host-tls-box hidden">
-          <span>🔒 当前为 HTTPS 局域网加密连接</span>
-          <a id="qr-ca-download-link" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt">下载根证书 (.crt)</a>
+          <span data-i18n="qr.httpsEnabled">🔒 当前为 HTTPS 局域网加密连接</span>
+          <a id="qr-ca-download-link" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt" data-i18n="qr.downloadCa">下载根证书 (.crt)</a>
         </div>
         <div id="qr-fw-alert" class="fw-alert hidden"></div>
         <details class="lan-help">
@@ -462,28 +462,28 @@
         <div class="tls-setting">
           <label class="check-field">
             <input id="hs-https" type="checkbox" />
-            <span>启用局域网 HTTPS 加密传输（TLS 1.3，默认关闭）</span>
+            <span data-i18n="settings.https">启用局域网 HTTPS 加密传输（TLS 1.3，默认关闭）</span>
           </label>
           <div id="hs-tls-info-box" class="tls-info-box hidden">
             <div class="tls-fp-row">
-              <span>证书指纹 (SHA-256)：</span>
+              <span data-i18n="settings.tlsFingerprint">证书指纹 (SHA-256)：</span>
               <code id="hs-tls-fingerprint">-</code>
             </div>
             <div class="tls-ca-row">
-              <a id="hs-tls-ca-download" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt">下载局域网根证书 (.crt)</a>
-              <span class="tls-guide">手机安装并信任根证书后扫码无警告</span>
+              <a id="hs-tls-ca-download" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt" data-i18n="settings.tlsDownloadCa">下载局域网根证书 (.crt)</a>
+              <span class="tls-guide" data-i18n="settings.tlsGuide">手机安装并信任根证书后扫码无警告</span>
             </div>
           </div>
           <details class="tls-custom-details">
-            <summary>高级：使用自定义 TLS 证书（可选）</summary>
+            <summary data-i18n="settings.tlsCustomSummary">高级：使用自定义 TLS 证书（可选）</summary>
             <div class="tls-custom-fields">
               <label class="field">
-                <span>证书路径 (.pem / .crt)</span>
-                <input id="hs-tls-cert" type="text" placeholder="留空则自动生成本地根 CA" />
+                <span data-i18n="settings.tlsCertLabel">证书路径 (.pem / .crt)</span>
+                <input id="hs-tls-cert" type="text" data-i18n-placeholder="settings.tlsAutoPlaceholder" placeholder="留空则自动生成本地根 CA" />
               </label>
               <label class="field">
-                <span>私钥路径 (.key)</span>
-                <input id="hs-tls-key" type="text" placeholder="留空则自动生成本地根 CA" />
+                <span data-i18n="settings.tlsKeyLabel">私钥路径 (.key)</span>
+                <input id="hs-tls-key" type="text" data-i18n-placeholder="settings.tlsAutoPlaceholder" placeholder="留空则自动生成本地根 CA" />
               </label>
             </div>
           </details>
@@ -491,7 +491,7 @@
         <div class="update-setting">
           <label class="check-field">
             <input id="hs-auto-update" type="checkbox" checked />
-            <span>空闲时自动检查新版本（默认开启，静默不打扰）</span>
+            <span data-i18n="settings.autoUpdate">空闲时自动检查新版本（默认开启，静默不打扰）</span>
           </label>
         </div>
         <div class="dialog-footer">
@@ -565,30 +565,30 @@
     <div class="modal-card modal-sm">
       <div class="modal-header">
         <div class="preview-title-wrap">
-          <h3 id="host-update-title">发现新版本</h3>
-          <span id="update-mode-pill" class="badge badge-info">安装版</span>
+          <h3 id="host-update-title" data-i18n="update.titleDefault">发现新版本</h3>
+          <span id="update-mode-pill" class="badge badge-info" data-i18n="update.modeInstaller">安装版</span>
         </div>
-        <button class="icon-btn" data-close-modal="host-update-modal" aria-label="关闭">✕</button>
+        <button class="icon-btn" data-close-modal="host-update-modal" data-i18n-aria-label="common.close" aria-label="关闭">✕</button>
       </div>
       <div class="modal-body update-modal-body">
         <div class="update-version-row">
           <span id="update-version-compare" class="update-version-compare">v- → v-</span>
-          <a id="update-release-link" class="update-release-link hidden" data-external-link="1" href="https://github.com/bailicode/lan-beam/releases" target="_blank" rel="noopener noreferrer">查看发布页 ↗</a>
+          <a id="update-release-link" class="update-release-link hidden" data-external-link="1" href="https://github.com/bailicode/lan-beam/releases" target="_blank" rel="noopener noreferrer" data-i18n="update.releaseLink">查看发布页 ↗</a>
         </div>
-        <div id="update-notes" class="update-notes-box">暂无更新说明</div>
+        <div id="update-notes" class="update-notes-box" data-i18n="update.noNotes">暂无更新说明</div>
         <div id="update-progress-box" class="update-progress-box hidden">
           <div class="progress-track">
             <div id="update-progress-fill" class="progress-fill" style="width:0%"></div>
           </div>
-          <div id="update-progress-text" class="transfer-stats">准备下载...</div>
+          <div id="update-progress-text" class="transfer-stats" data-i18n="update.preparing">准备下载...</div>
         </div>
         <p id="update-error" class="update-error hidden"></p>
-        <p class="update-hint">下载完成后将自动校验官方 SHA256SUMS.txt 完整哈希，再启动安装或便携版原地替换。</p>
+        <p class="update-hint" data-i18n="update.hint">下载完成后将自动校验官方 SHA256SUMS.txt 完整哈希，再启动安装或便携版原地替换。</p>
         <div class="update-modal-footer">
-          <button id="update-skip-btn" type="button" class="btn btn-xs btn-ghost">忽略此版本</button>
+          <button id="update-skip-btn" type="button" class="btn btn-xs btn-ghost" data-i18n="update.skipVersion">忽略此版本</button>
           <div class="update-footer-right">
-            <button id="update-later-btn" type="button" class="btn btn-secondary btn-sm" data-close-modal="host-update-modal">稍后再说</button>
-            <button id="update-action-btn" type="button" class="btn btn-primary btn-sm">下载并安装</button>
+            <button id="update-later-btn" type="button" class="btn btn-secondary btn-sm" data-close-modal="host-update-modal" data-i18n="update.later">稍后再说</button>
+            <button id="update-action-btn" type="button" class="btn btn-primary btn-sm" data-i18n="update.downloadAndInstall">下载并安装</button>
           </div>
         </div>
       </div>
@@ -601,50 +601,50 @@
     <div class="modal-card modal-md p2p-modal-card">
       <div class="modal-header">
         <div class="preview-title-wrap">
-          <h3 id="p2p-modal-title" class="truncate">点对点加密直连</h3>
-          <span id="p2p-status-badge" class="badge badge-info">未连接</span>
+          <h3 id="p2p-modal-title" class="truncate" data-i18n="p2p.title">点对点加密直连</h3>
+          <span id="p2p-status-badge" class="badge badge-info" data-i18n="p2p.status.idle">未连接</span>
         </div>
         <div class="modal-header-actions">
-          <button id="p2p-connect-btn" type="button" class="btn btn-xs btn-primary">发起直连</button>
-          <button id="p2p-disconnect-btn" type="button" class="btn btn-xs btn-ghost hidden">断开</button>
-          <button class="icon-btn" data-close-modal="p2p-modal" aria-label="关闭">✕</button>
+          <button id="p2p-connect-btn" type="button" class="btn btn-xs btn-primary" data-i18n="p2p.connect">发起直连</button>
+          <button id="p2p-disconnect-btn" type="button" class="btn btn-xs btn-ghost hidden" data-i18n="p2p.disconnect">断开</button>
+          <button class="icon-btn" data-close-modal="p2p-modal" data-i18n-aria-label="common.close" aria-label="关闭">✕</button>
         </div>
       </div>
       <div class="p2p-security-strip">
-        <span>🔒 WebRTC DTLS 端到端加密 · 文件与私聊字节直达对端，不经过宿主机服务端</span>
+        <span data-i18n="p2p.securityStrip">🔒 WebRTC DTLS 端到端加密 · 文件与私聊字节直达对端，不经过宿主机服务端</span>
       </div>
       <div id="p2p-fail-banner" class="p2p-fail-banner hidden">
-        <span id="p2p-fail-text">直连失败，可能受 Wi-Fi AP 隔离影响。</span>
+        <span id="p2p-fail-text" data-i18n="p2p.failDefault">直连失败，可能受 Wi-Fi AP 隔离影响。</span>
         <div class="p2p-fail-actions">
-          <button id="p2p-retry-btn" type="button" class="btn btn-xs btn-primary">重试直连</button>
-          <button id="p2p-fallback-btn" type="button" class="btn btn-xs btn-secondary">改用公屏中转</button>
+          <button id="p2p-retry-btn" type="button" class="btn btn-xs btn-primary" data-i18n="p2p.retry">重试直连</button>
+          <button id="p2p-fallback-btn" type="button" class="btn btn-xs btn-secondary" data-i18n="p2p.fallback">改用公屏中转</button>
         </div>
       </div>
       <div id="p2p-invite-banner" class="p2p-invite-banner hidden">
-        <span id="p2p-invite-text">对端请求建立点对点加密直连</span>
+        <span id="p2p-invite-text" data-i18n="p2p.inviteDefault">对端请求建立点对点加密直连</span>
         <div class="p2p-fail-actions">
-          <button id="p2p-accept-btn" type="button" class="btn btn-xs btn-primary">接受直连</button>
-          <button id="p2p-reject-btn" type="button" class="btn btn-xs btn-ghost">拒绝</button>
+          <button id="p2p-accept-btn" type="button" class="btn btn-xs btn-primary" data-i18n="p2p.accept">接受直连</button>
+          <button id="p2p-reject-btn" type="button" class="btn btn-xs btn-ghost" data-i18n="p2p.reject">拒绝</button>
         </div>
       </div>
       <div id="p2p-body" class="p2p-body">
         <div id="p2p-empty" class="empty-state">
           <div class="empty-icon" aria-hidden="true">⚡</div>
-          <p class="empty-title">独立直连 · 零服务端中转</p>
-          <p class="empty-desc">建立连接后即可直接私聊或互传大文件（支持分片断点续传）</p>
+          <p class="empty-title" data-i18n="p2p.emptyTitle">独立直连 · 零服务端中转</p>
+          <p class="empty-desc" data-i18n="p2p.emptyDesc">建立连接后即可直接私聊或互传大文件（支持分片断点续传）</p>
         </div>
         <div id="p2p-messages-list" class="p2p-messages-list"></div>
         <div id="p2p-transfers-list" class="p2p-transfers-list"></div>
       </div>
       <div class="p2p-composer">
         <div class="composer-toolbar">
-          <button id="p2p-pick-file-btn" type="button" class="tool-btn">📎 直传文件</button>
-          <button id="p2p-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false">🔒 密文</button>
-          <span class="composer-hint hide-xs">Enter 发送 · 数据不经服务端</span>
+          <button id="p2p-pick-file-btn" type="button" class="tool-btn" data-i18n="p2p.pickFile">📎 直传文件</button>
+          <button id="p2p-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false" data-i18n="composer.sensitive" data-i18n-title="composer.sensitiveTitle" title="开启后本条消息将以 **** 隐藏显示，复制仍保留完整原文">🔒 密文</button>
+          <span class="composer-hint hide-xs" data-i18n="p2p.composerHint">Enter 发送 · 数据不经服务端</span>
         </div>
         <div class="composer-input-row">
-          <textarea id="p2p-msg-input" rows="2" placeholder="发送点对点加密私聊消息..."></textarea>
-          <button id="p2p-send-btn" type="button" class="btn btn-primary send-btn">发送</button>
+          <textarea id="p2p-msg-input" rows="2" data-i18n-placeholder="p2p.composerPlaceholder" placeholder="发送点对点加密私聊消息..."></textarea>
+          <button id="p2p-send-btn" type="button" class="btn btn-primary send-btn" data-i18n="composer.send">发送</button>
         </div>
       </div>
     </div>

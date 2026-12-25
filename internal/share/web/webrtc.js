@@ -16,6 +16,12 @@
   var OPFS_DIR = 'lanbeam-p2p-parts';
   var MEM_WARN_BYTES = 256 * 1024 * 1024;
 
+  function t(k, p) {
+    var i18n = (typeof window !== 'undefined' && window.LanBeamI18n)
+      || (typeof globalThis !== 'undefined' && globalThis.LanBeamI18n);
+    return (i18n && typeof i18n.t === 'function') ? i18n.t(k, p) : k;
+  }
+
   function encodeDataFrame(seqId, offset, chunkBytes) {
     var payload = chunkBytes instanceof Uint8Array ? chunkBytes : new Uint8Array(chunkBytes);
     var out = new ArrayBuffer(HEADER_BYTES + payload.byteLength);
@@ -47,7 +53,7 @@
   function createRTCManager(opts) {
     var options = opts || {};
     var getClientId = options.getClientId || function () { return ''; };
-    var getDeviceName = options.getDeviceName || function () { return 'Device'; };
+    var getDeviceName = options.getDeviceName || function () { return t('device.defaultOs'); };
     var sendSignal = options.sendSignal || function () { return Promise.resolve(); };
     var computeFingerprint = options.computeFingerprint || function (file) {
       return Promise.resolve(file.name + '|' + file.size + '|' + (file.lastModified || 0));
@@ -68,7 +74,8 @@
       if (!s) {
         s = {
           peerId: peerId,
-          peerName: peerName || '局域网设备',
+          peerName: peerName || t('device.lanPeer'),
+          peerNameExplicit: !!peerName,
           peerIP: peerIP || '',
           role: 'idle', // caller | callee | idle
           status: 'idle', // idle | inviting | connecting | connected | failed | closed
@@ -82,17 +89,22 @@
           seqToTransfer: new Map(), // seqId -> transferId
           unread: 0,
           error: '',
+          errorKey: '',
         };
         sessions.set(peerId, s);
       } else {
-        if (peerName) s.peerName = peerName;
+        if (peerName) {
+          s.peerName = peerName;
+          s.peerNameExplicit = true;
+        }
         if (peerIP) s.peerIP = peerIP;
       }
       return s;
     }
 
-    function setStatus(s, status, errMsg) {
+    function setStatus(s, status, errMsg, errKey) {
       s.status = status;
+      s.errorKey = errKey || '';
       s.error = errMsg || '';
       if (status !== 'connecting' && status !== 'inviting' && s.connectTimer) {
         clearTimeout(s.connectTimer);
@@ -105,8 +117,8 @@
       if (s.connectTimer) clearTimeout(s.connectTimer);
       s.connectTimer = setTimeout(function () {
         if (s.status === 'connecting') {
-          var msg = '点对点直连超时（可能是 Wi-Fi AP 隔离或 UDP 端口受限），可重试或改用宿主机中转';
-          setStatus(s, 'failed', msg);
+          var msg = t('p2p.err.timeout');
+          setStatus(s, 'failed', msg, 'p2p.err.timeout');
           onFailed(s, msg);
         }
       }, CONNECT_TIMEOUT_MS);
@@ -114,7 +126,7 @@
 
     function postSignal(s, type, payload) {
       var from = getClientId();
-      if (!from || !s.peerId) return Promise.reject(new Error('会话未就绪'));
+      if (!from || !s.peerId) return Promise.reject(new Error(t('p2p.err.sessionNotReady')));
       return sendSignal({
         from: from,
         to: s.peerId,
@@ -167,7 +179,7 @@
       ch.onopen = function () { checkOpen(s); };
       ch.onclose = function () {
         if (s.status === 'connected') {
-          setStatus(s, 'closed', '点对点连接已断开');
+          setStatus(s, 'closed', t('p2p.err.connClosed'), 'p2p.err.connClosed');
         }
       };
       ch.onmessage = function (ev) {
@@ -184,7 +196,7 @@
       ch.onopen = function () { checkOpen(s); };
       ch.onclose = function () {
         if (s.status === 'connected') {
-          setStatus(s, 'closed', '数据通道已断开');
+          setStatus(s, 'closed', t('p2p.err.dataChannelClosed'), 'p2p.err.dataChannelClosed');
         }
       };
       ch.onmessage = function (ev) {
@@ -195,8 +207,8 @@
     function createPeerConnection(s) {
       teardownPeerConnection(s);
       if (typeof RTCPeerConnection !== 'function') {
-        var errMsg = '当前浏览器不支持 WebRTC 点对点直连';
-        setStatus(s, 'failed', errMsg);
+        var errMsg = t('p2p.err.webrtcUnsupported');
+        setStatus(s, 'failed', errMsg, 'p2p.err.webrtcUnsupported');
         onFailed(s, errMsg);
         return null;
       }
@@ -211,11 +223,11 @@
       pc.oniceconnectionstatechange = function () {
         var st = pc.iceConnectionState;
         if (st === 'failed') {
-          var msg = 'WebRTC ICE 直连失败（可能是 Wi-Fi AP 隔离），可重试或改用宿主机中转';
-          setStatus(s, 'failed', msg);
+          var msg = t('p2p.err.iceFailed');
+          setStatus(s, 'failed', msg, 'p2p.err.iceFailed');
           onFailed(s, msg);
         } else if (st === 'disconnected' && s.status === 'connected') {
-          setStatus(s, 'connecting', '连接波动，正在尝试恢复...');
+          setStatus(s, 'connecting', t('p2p.err.reconnecting'), 'p2p.err.reconnecting');
           armConnectTimeout(s);
         } else if (st === 'connected' || st === 'completed') {
           checkOpen(s);
@@ -247,7 +259,7 @@
       try {
         await postSignal(s, 'invite', { senderName: getDeviceName() });
       } catch (err) {
-        setStatus(s, 'failed', err.message || '发送直连邀请失败');
+        setStatus(s, 'failed', (err && err.message) || t('p2p.err.inviteFailed'), (err && err.message) ? '' : 'p2p.err.inviteFailed');
         onFailed(s, s.error);
       }
       return s;
@@ -262,7 +274,7 @@
       try {
         await postSignal(s, 'accept', { senderName: getDeviceName() });
       } catch (err) {
-        setStatus(s, 'failed', err.message || '接受邀请失败');
+        setStatus(s, 'failed', (err && err.message) || t('p2p.err.acceptFailed'), (err && err.message) ? '' : 'p2p.err.acceptFailed');
         onFailed(s, s.error);
       }
       return s;
@@ -273,7 +285,7 @@
       if (!s) return;
       try { await postSignal(s, 'reject', {}); } catch (e) {}
       teardownPeerConnection(s);
-      setStatus(s, 'closed', '已拒绝直连邀请');
+      setStatus(s, 'closed', t('p2p.err.inviteRejected'), 'p2p.err.inviteRejected');
     }
 
     function disconnect(peerId) {
@@ -283,7 +295,7 @@
         postSignal(s, 'bye', {}).catch(function () {});
       }
       teardownPeerConnection(s);
-      setStatus(s, 'closed', '已断开点对点直连');
+      setStatus(s, 'closed', t('p2p.err.disconnected'), 'p2p.err.disconnected');
     }
 
     async function startOffer(s) {
@@ -298,7 +310,7 @@
         await pc.setLocalDescription(offer);
         await postSignal(s, 'offer', { sdp: pc.localDescription });
       } catch (err) {
-        setStatus(s, 'failed', err.message || '创建 WebRTC Offer 失败');
+        setStatus(s, 'failed', (err && err.message) || t('p2p.err.offerCreateFailed'), (err && err.message) ? '' : 'p2p.err.offerCreateFailed');
         onFailed(s, s.error);
       }
     }
@@ -323,7 +335,7 @@
 
         case 'reject':
           teardownPeerConnection(s);
-          setStatus(s, 'closed', '对方已拒绝直连邀请');
+          setStatus(s, 'closed', t('p2p.err.peerRejected'), 'p2p.err.peerRejected');
           break;
 
         case 'offer': {
@@ -338,7 +350,7 @@
             await pc.setLocalDescription(answer);
             await postSignal(s, 'answer', { sdp: pc.localDescription });
           } catch (err) {
-            setStatus(s, 'failed', err.message || '处理 WebRTC Offer 失败');
+            setStatus(s, 'failed', (err && err.message) || t('p2p.err.offerHandleFailed'), (err && err.message) ? '' : 'p2p.err.offerHandleFailed');
             onFailed(s, s.error);
           }
           break;
@@ -350,7 +362,7 @@
               await s.pc.setRemoteDescription(payload.sdp);
               await flushCandidates(s);
             } catch (err) {
-              setStatus(s, 'failed', err.message || '处理 WebRTC Answer 失败');
+              setStatus(s, 'failed', (err && err.message) || t('p2p.err.answerHandleFailed'), (err && err.message) ? '' : 'p2p.err.answerHandleFailed');
               onFailed(s, s.error);
             }
           }
@@ -368,7 +380,7 @@
 
         case 'bye':
           teardownPeerConnection(s);
-          setStatus(s, 'closed', '对方已断开直连');
+          setStatus(s, 'closed', t('p2p.err.peerDisconnected'), 'p2p.err.peerDisconnected');
           break;
       }
     }
@@ -428,11 +440,11 @@
       return mem ? mem.bytes : 0;
     }
 
-    async function openReceiverSink(t) {
+    async function openReceiverSink(tr) {
       // Tier 1: File System Access API (desktop Chrome/Edge streaming direct to disk)
       if (typeof window.showSaveFilePicker === 'function') {
         try {
-          var handle = await window.showSaveFilePicker({ suggestedName: t.name });
+          var handle = await window.showSaveFilePicker({ suggestedName: tr.name });
           var writable = await handle.createWritable({ keepExistingData: false });
           return {
             mode: 'fsa',
@@ -456,10 +468,10 @@
       var opfs = await getOpfsRoot();
       if (opfs) {
         try {
-          var fileName = safeOpfsName(t.fingerprint);
+          var fileName = safeOpfsName(tr.fingerprint);
           var fh = await opfs.getFileHandle(fileName, { create: true });
           var existingFile = await fh.getFile();
-          var startOffset = (existingFile && existingFile.size <= t.size) ? existingFile.size : 0;
+          var startOffset = (existingFile && existingFile.size <= tr.size) ? existingFile.size : 0;
           var ow = await fh.createWritable({ keepExistingData: startOffset > 0 });
           return {
             mode: 'opfs',
@@ -470,7 +482,7 @@
             finish: async function () {
               await ow.close();
               var doneFile = await fh.getFile();
-              triggerDownloadBlob(doneFile, t.name);
+              triggerDownloadBlob(doneFile, tr.name);
               try { await opfs.removeEntry(fileName); } catch (e) {}
             },
             abort: async function () {
@@ -482,17 +494,19 @@
       }
 
       // Tier 3: In-memory Blob fallback (with in-session resume checkpoint)
-      var cp = recvCheckpoints.get(t.fingerprint);
+      var cp = recvCheckpoints.get(tr.fingerprint);
       var chunks = cp ? cp.chunks : [];
       var curBytes = cp ? cp.bytes : 0;
-      if (curBytes > t.size) {
+      if (curBytes > tr.size) {
         chunks = [];
         curBytes = 0;
       }
-      var warn = t.size > MEM_WARN_BYTES ? '文件超过 256MB 且当前环境不支持流式落盘，建议开启 HTTPS 或走宿主机断点上传' : '';
+      var warnKey = tr.size > MEM_WARN_BYTES ? 'p2p.warn.memLimit' : '';
+      var warn = warnKey ? t('p2p.warn.memLimit') : '';
       return {
         mode: 'memory',
         warning: warn,
+        warningKey: warnKey,
         resumeOffset: curBytes,
         write: async function (offset, u8) {
           if (offset === curBytes) {
@@ -500,17 +514,17 @@
             copy.set(u8);
             chunks.push(copy);
             curBytes += copy.byteLength;
-            recvCheckpoints.set(t.fingerprint, { bytes: curBytes, chunks: chunks });
+            recvCheckpoints.set(tr.fingerprint, { bytes: curBytes, chunks: chunks });
           }
         },
         finish: async function () {
-          var blob = new Blob(chunks, { type: t.mimeType || 'application/octet-stream' });
-          triggerDownloadBlob(blob, t.name);
-          recvCheckpoints.delete(t.fingerprint);
+          var blob = new Blob(chunks, { type: tr.mimeType || 'application/octet-stream' });
+          triggerDownloadBlob(blob, tr.name);
+          recvCheckpoints.delete(tr.fingerprint);
           chunks = [];
         },
         abort: async function () {
-          recvCheckpoints.delete(t.fingerprint);
+          recvCheckpoints.delete(tr.fingerprint);
           chunks = [];
         },
       };
@@ -533,7 +547,7 @@
       var fp = await computeFingerprint(file);
       var seqId = nextSeqId++;
       var id = 'pf-' + Date.now() + '-' + seqId;
-      var t = {
+      var tr = {
         id: id,
         seqId: seqId,
         direction: 'send',
@@ -549,92 +563,97 @@
         lastTime: Date.now(),
         lastLoaded: 0,
         error: '',
+        errorKey: '',
+        warning: '',
+        warningKey: '',
       };
-      s.transfers.set(id, t);
+      s.transfers.set(id, tr);
       s.seqToTransfer.set(seqId, id);
-      onTransferUpdate(s, t);
+      onTransferUpdate(s, tr);
       sendCtrl(s, {
         kind: 'file-offer',
         transferId: id,
         seqId: seqId,
-        name: t.name,
-        size: t.size,
-        mimeType: t.mimeType,
+        name: tr.name,
+        size: tr.size,
+        mimeType: tr.mimeType,
         fingerprint: fp,
       });
-      return t;
+      return tr;
     }
 
     async function acceptFile(peerId, transferId) {
       var s = sessions.get(peerId);
       if (!s) return;
-      var t = s.transfers.get(transferId);
-      if (!t || t.direction !== 'recv') return;
+      var tr = s.transfers.get(transferId);
+      if (!tr || tr.direction !== 'recv') return;
       try {
-        var sink = await openReceiverSink(t);
-        t.sink = sink;
-        t.storageMode = sink.mode;
-        t.warning = sink.warning || '';
-        t.writeChain = Promise.resolve();
-        t.loadedBytes = Math.min(t.size, sink.resumeOffset || 0);
-        t.status = 'receiving';
-        t.lastTime = Date.now();
-        t.lastLoaded = t.loadedBytes;
-        onTransferUpdate(s, t);
+        var sink = await openReceiverSink(tr);
+        tr.sink = sink;
+        tr.storageMode = sink.mode;
+        tr.warning = sink.warning || '';
+        tr.warningKey = sink.warningKey || '';
+        tr.writeChain = Promise.resolve();
+        tr.loadedBytes = Math.min(tr.size, sink.resumeOffset || 0);
+        tr.status = 'receiving';
+        tr.lastTime = Date.now();
+        tr.lastLoaded = tr.loadedBytes;
+        onTransferUpdate(s, tr);
         sendCtrl(s, {
           kind: 'file-accept',
-          transferId: t.id,
-          resumeOffset: t.loadedBytes,
+          transferId: tr.id,
+          resumeOffset: tr.loadedBytes,
           storageMode: sink.mode,
         });
       } catch (err) {
         if (err && err.name === 'AbortError') return;
-        t.status = 'error';
-        t.error = err.message || '打开保存位置失败';
-        onTransferUpdate(s, t);
+        tr.status = 'error';
+        tr.errorKey = (err && err.message) ? '' : 'p2p.err.openSaveFailed';
+        tr.error = (err && err.message) || t('p2p.err.openSaveFailed');
+        onTransferUpdate(s, tr);
       }
     }
 
     function pauseTransfer(peerId, transferId) {
       var s = sessions.get(peerId);
       if (!s) return;
-      var t = s.transfers.get(transferId);
-      if (!t || (t.status !== 'sending' && t.status !== 'receiving')) return;
-      t.status = 'paused';
-      t.speed = 0;
-      onTransferUpdate(s, t);
-      sendCtrl(s, { kind: 'file-pause', transferId: t.id });
+      var tr = s.transfers.get(transferId);
+      if (!tr || (tr.status !== 'sending' && tr.status !== 'receiving')) return;
+      tr.status = 'paused';
+      tr.speed = 0;
+      onTransferUpdate(s, tr);
+      sendCtrl(s, { kind: 'file-pause', transferId: tr.id });
     }
 
     function resumeTransfer(peerId, transferId) {
       var s = sessions.get(peerId);
       if (!s) return;
-      var t = s.transfers.get(transferId);
-      if (!t || t.status !== 'paused') return;
-      if (t.direction === 'recv') {
-        t.status = 'receiving';
-        onTransferUpdate(s, t);
-        sendCtrl(s, { kind: 'file-accept', transferId: t.id, resumeOffset: t.loadedBytes });
+      var tr = s.transfers.get(transferId);
+      if (!tr || tr.status !== 'paused') return;
+      if (tr.direction === 'recv') {
+        tr.status = 'receiving';
+        onTransferUpdate(s, tr);
+        sendCtrl(s, { kind: 'file-accept', transferId: tr.id, resumeOffset: tr.loadedBytes });
       } else {
-        t.status = 'offering';
-        onTransferUpdate(s, t);
-        sendCtrl(s, { kind: 'file-resume-req', transferId: t.id });
+        tr.status = 'offering';
+        onTransferUpdate(s, tr);
+        sendCtrl(s, { kind: 'file-resume-req', transferId: tr.id });
       }
     }
 
     function cancelTransfer(peerId, transferId) {
       var s = sessions.get(peerId);
       if (!s) return;
-      var t = s.transfers.get(transferId);
-      if (!t) return;
-      t.status = 'canceled';
-      t.speed = 0;
-      if (t.sink && typeof t.sink.abort === 'function') {
-        t.sink.abort().catch(function () {});
-        t.sink = null;
+      var tr = s.transfers.get(transferId);
+      if (!tr) return;
+      tr.status = 'canceled';
+      tr.speed = 0;
+      if (tr.sink && typeof tr.sink.abort === 'function') {
+        tr.sink.abort().catch(function () {});
+        tr.sink = null;
       }
-      onTransferUpdate(s, t);
-      sendCtrl(s, { kind: 'file-cancel', transferId: t.id });
+      onTransferUpdate(s, tr);
+      sendCtrl(s, { kind: 'file-cancel', transferId: tr.id });
     }
 
     function waitForLowWater(ch) {
@@ -656,58 +675,59 @@
       });
     }
 
-    async function pumpFileSend(s, t, startOffset) {
-      if (!t.file || !s.data || s.data.readyState !== 'open') return;
-      if (t.pumping) return;
-      t.pumping = true;
-      t.status = 'sending';
-      t.loadedBytes = Math.max(0, Math.min(t.size, startOffset || 0));
-      t.lastTime = Date.now();
-      t.lastLoaded = t.loadedBytes;
-      onTransferUpdate(s, t);
+    async function pumpFileSend(s, tr, startOffset) {
+      if (!tr.file || !s.data || s.data.readyState !== 'open') return;
+      if (tr.pumping) return;
+      tr.pumping = true;
+      tr.status = 'sending';
+      tr.loadedBytes = Math.max(0, Math.min(tr.size, startOffset || 0));
+      tr.lastTime = Date.now();
+      tr.lastLoaded = tr.loadedBytes;
+      onTransferUpdate(s, tr);
 
-      var offset = t.loadedBytes;
+      var offset = tr.loadedBytes;
       try {
-        while (offset < t.size && t.status === 'sending') {
+        while (offset < tr.size && tr.status === 'sending') {
           if (!s.data || s.data.readyState !== 'open') {
-            t.status = 'paused';
-            onTransferUpdate(s, t);
+            tr.status = 'paused';
+            onTransferUpdate(s, tr);
             return;
           }
           if (s.data.bufferedAmount >= HIGH_WATER) {
             await waitForLowWater(s.data);
-            if (t.status !== 'sending') return;
+            if (tr.status !== 'sending') return;
           }
-          var end = Math.min(offset + CHUNK_BYTES, t.size);
-          var buf = await t.file.slice(offset, end).arrayBuffer();
-          if (t.status !== 'sending') return;
-          var frame = encodeDataFrame(t.seqId, offset, buf);
+          var end = Math.min(offset + CHUNK_BYTES, tr.size);
+          var buf = await tr.file.slice(offset, end).arrayBuffer();
+          if (tr.status !== 'sending') return;
+          var frame = encodeDataFrame(tr.seqId, offset, buf);
           s.data.send(frame);
           offset = end;
-          t.loadedBytes = offset;
+          tr.loadedBytes = offset;
           var now = Date.now();
-          var dt = (now - t.lastTime) / 1000;
+          var dt = (now - tr.lastTime) / 1000;
           if (dt >= 0.25) {
-            t.speed = Math.max(0, (t.loadedBytes - t.lastLoaded) / dt);
-            t.lastTime = now;
-            t.lastLoaded = t.loadedBytes;
-            onTransferUpdate(s, t);
+            tr.speed = Math.max(0, (tr.loadedBytes - tr.lastLoaded) / dt);
+            tr.lastTime = now;
+            tr.lastLoaded = tr.loadedBytes;
+            onTransferUpdate(s, tr);
           }
         }
-        if (t.status === 'sending' && offset >= t.size) {
-          t.status = 'done';
-          t.speed = 0;
-          onTransferUpdate(s, t);
-          sendCtrl(s, { kind: 'file-complete', transferId: t.id });
+        if (tr.status === 'sending' && offset >= tr.size) {
+          tr.status = 'done';
+          tr.speed = 0;
+          onTransferUpdate(s, tr);
+          sendCtrl(s, { kind: 'file-complete', transferId: tr.id });
         }
       } catch (err) {
-        if (t.status === 'sending') {
-          t.status = 'error';
-          t.error = err.message || '直传发送失败';
-          onTransferUpdate(s, t);
+        if (tr.status === 'sending') {
+          tr.status = 'error';
+          tr.errorKey = (err && err.message) ? '' : 'p2p.err.sendFailed';
+          tr.error = (err && err.message) || t('p2p.err.sendFailed');
+          onTransferUpdate(s, tr);
         }
       } finally {
-        t.pumping = false;
+        tr.pumping = false;
       }
     }
 
@@ -728,7 +748,7 @@
           break;
         }
         case 'file-offer': {
-          var t = {
+          var tr = {
             id: msg.transferId,
             seqId: msg.seqId,
             direction: 'recv',
@@ -743,17 +763,20 @@
             lastTime: Date.now(),
             lastLoaded: 0,
             error: '',
+            errorKey: '',
+            warning: '',
+            warningKey: '',
             resumeHint: 0,
           };
-          s.transfers.set(t.id, t);
-          s.seqToTransfer.set(t.seqId, t.id);
-          probeResumeOffset(t.fingerprint).then(function (off) {
-            if (off > 0 && off < t.size) {
-              t.resumeHint = off;
-              onTransferUpdate(s, t);
+          s.transfers.set(tr.id, tr);
+          s.seqToTransfer.set(tr.seqId, tr.id);
+          probeResumeOffset(tr.fingerprint).then(function (off) {
+            if (off > 0 && off < tr.size) {
+              tr.resumeHint = off;
+              onTransferUpdate(s, tr);
             }
           });
-          onFileOffer(s, t);
+          onFileOffer(s, tr);
           break;
         }
         case 'file-accept': {
@@ -810,7 +833,8 @@
             onTransferUpdate(s, ft);
           }).catch(function (err) {
             ft.status = 'error';
-            ft.error = (err && err.message) || '保存文件失败';
+            ft.errorKey = (err && err.message) ? '' : 'p2p.err.saveFailed';
+            ft.error = (err && err.message) || t('p2p.err.saveFailed');
             onTransferUpdate(s, ft);
           });
           break;
@@ -823,28 +847,29 @@
       if (!frame) return;
       var tid = s.seqToTransfer.get(frame.seqId);
       if (!tid) return;
-      var t = s.transfers.get(tid);
-      if (!t || t.direction !== 'recv' || !t.sink || t.status !== 'receiving') return;
+      var tr = s.transfers.get(tid);
+      if (!tr || tr.direction !== 'recv' || !tr.sink || tr.status !== 'receiving') return;
       var chunkCopy = new Uint8Array(frame.payload.byteLength);
       chunkCopy.set(frame.payload);
-      t.writeChain = (t.writeChain || Promise.resolve()).then(function () {
-        if (!t.sink || t.status !== 'receiving') return;
-        return t.sink.write(frame.offset, chunkCopy).then(function () {
+      tr.writeChain = (tr.writeChain || Promise.resolve()).then(function () {
+        if (!tr.sink || tr.status !== 'receiving') return;
+        return tr.sink.write(frame.offset, chunkCopy).then(function () {
           var nextEnd = frame.offset + chunkCopy.byteLength;
-          if (nextEnd > t.loadedBytes) t.loadedBytes = Math.min(t.size, nextEnd);
+          if (nextEnd > tr.loadedBytes) tr.loadedBytes = Math.min(tr.size, nextEnd);
           var now = Date.now();
-          var dt = (now - t.lastTime) / 1000;
+          var dt = (now - tr.lastTime) / 1000;
           if (dt >= 0.25) {
-            t.speed = Math.max(0, (t.loadedBytes - t.lastLoaded) / dt);
-            t.lastTime = now;
-            t.lastLoaded = t.loadedBytes;
-            onTransferUpdate(s, t);
+            tr.speed = Math.max(0, (tr.loadedBytes - tr.lastLoaded) / dt);
+            tr.lastTime = now;
+            tr.lastLoaded = tr.loadedBytes;
+            onTransferUpdate(s, tr);
           }
         });
       }).catch(function (err) {
-        t.status = 'error';
-        t.error = (err && err.message) || '写入文件失败';
-        onTransferUpdate(s, t);
+        tr.status = 'error';
+        tr.errorKey = (err && err.message) ? '' : 'p2p.err.writeFailed';
+        tr.error = (err && err.message) || t('p2p.err.writeFailed');
+        onTransferUpdate(s, tr);
       });
     }
 
