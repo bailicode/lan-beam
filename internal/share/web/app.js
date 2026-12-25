@@ -471,17 +471,32 @@
     return name.slice(idx + 1).toUpperCase().slice(0, 5);
   }
 
-  function fileIcon(kind) {
+  function svgIcon(id, cls = 'ui-icon') {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', cls);
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(ns, 'use');
+    use.setAttribute('href', `#${id}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function fileIconId(kind) {
     switch (kind) {
-      case 'folder': return '📁';
-      case 'image': return '🖼';
-      case 'video': return '🎬';
-      case 'audio': return '🎵';
-      case 'pdf': return '📕';
-      case 'archive': return '📦';
-      case 'text': return '📄';
-      default: return '💾';
+      case 'folder': return 'ic-folder';
+      case 'image': return 'ic-image';
+      case 'video': return 'ic-video';
+      case 'audio': return 'ic-audio';
+      case 'pdf': return 'ic-pdf';
+      case 'archive': return 'ic-archive';
+      case 'text': return 'ic-text';
+      default: return 'ic-file';
     }
+  }
+
+  function fileIcon(kind) {
+    return fileIconId(kind);
   }
 
   function buildLinkifiedNodes(text) {
@@ -774,7 +789,12 @@
     if (info.dirPaused) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: t('badge.dirPaused') }));
     if (info.allowDelete && !info.readOnly) badges.appendChild(el('span', { className: 'badge badge-danger', textContent: t('badge.allowDelete') }));
     if (info.authRequired) badges.appendChild(el('span', { className: 'badge badge-info', textContent: t('badge.pinProtected') }));
-    if (info.https) badges.appendChild(el('span', { className: 'badge badge-info', textContent: '🔒 HTTPS' }));
+    if (info.https) {
+      badges.appendChild(el('span', { className: 'badge badge-info', title: '🔒 HTTPS' },
+        svgIcon('ic-lock'),
+        'HTTPS',
+      ));
+    }
 
     $('logout-btn').classList.toggle('hidden', !info.authRequired || !!info.hostMode);
     $('inbox-hint').textContent = info.inboxDir
@@ -993,6 +1013,8 @@
   function renderPeers(peers) {
     state.peers = peers || [];
     $('peers-count').textContent = t('topbar.peersCount', { count: state.peers.length });
+    const passPeers = $('host-pass-peers');
+    if (passPeers) passPeers.textContent = String(state.peers.length);
     const list = $('peers-list');
     const frag = document.createDocumentFragment();
     for (const p of state.peers) {
@@ -1246,7 +1268,7 @@
             style: `width:${pct}%`,
           }),
         ),
-        el('div', { className: 'transfer-stats', textContent: statText + (warnText ? ` · ⚠ ${warnText}` : '') }),
+        el('div', { className: 'transfer-stats', textContent: statText + (warnText ? ` · ${warnText}` : '') }),
       ));
     }
     const body = $('p2p-body');
@@ -1280,7 +1302,7 @@
 
   function createEmptyStreamNode() {
     return el('div', { id: 'stream-empty', className: 'empty-state' },
-      el('div', { className: 'empty-icon', textContent: '⚡' }),
+      el('div', { className: 'empty-icon', 'aria-hidden': 'true' }, svgIcon('ic-bolt', 'empty-svg')),
       el('p', { className: 'empty-title', textContent: t('stream.emptyTitle') }),
       el('p', { className: 'empty-desc', textContent: t('stream.emptyDesc') }),
     );
@@ -1358,11 +1380,11 @@
     }
     if (!ro) {
       actions.appendChild(el('button', {
-        className: 'btn btn-xs btn-ghost',
+        className: 'btn btn-xs btn-ghost btn-icon-inline',
         title: t('stream.deleteCardTitle'),
-        textContent: '✕',
+        'aria-label': t('stream.deleteCardTitle'),
         onClick: () => deleteMessage(msg.id),
-      }));
+      }, svgIcon('ic-close')));
     }
 
     const metaLeft = el('div', { className: 'msg-meta-left' },
@@ -1466,7 +1488,7 @@
     if (att.isDir) {
       return el('div', { className: 'att-card' },
         el('div', { className: 'att-card-left' },
-          el('div', { className: 'att-badge folder', textContent: '📁' }),
+          el('div', { className: 'att-badge folder', 'aria-hidden': 'true' }, svgIcon('ic-folder')),
           el('div', { className: 'att-info' },
             el('div', { className: 'att-name', textContent: att.name, title: att.name }),
             el('div', { className: 'att-sub', textContent: t('stream.folderMeta', { count: att.fileCount || 0, size: formatBytes(att.size) }) }),
@@ -1730,12 +1752,14 @@
       }
 
       const nameCell = el('div', { className: 'file-name-cell' },
-        el('span', { className: 'file-icon', textContent: fileIcon(entry.kind) }),
+        el('span', { className: `file-icon file-icon-${entry.kind || 'file'}`, 'aria-hidden': 'true' }, svgIcon(fileIconId(entry.kind))),
         nameBtn,
       );
+      let rowHasAccess = false;
       if (isHost) {
         const st = state.accessStats && state.accessStats[entry.relPath];
         if (st && (st.previewCount > 0 || st.downloadCount > 0)) {
+          rowHasAccess = true;
           const tipParts = [];
           if (st.previewCount > 0) tipParts.push(t('files.accessTipPreview', { count: st.previewCount }));
           if (st.downloadCount > 0) tipParts.push(t('files.accessTipDownload', { count: st.downloadCount }));
@@ -1743,16 +1767,22 @@
           if (st.lastAt) tipParts.push(formatTime(st.lastAt));
           const pills = el('span', { className: 'file-access-pills', title: tipParts.join(' · ') });
           if (st.previewCount > 0) {
-            pills.appendChild(el('span', { className: 'access-pill access-pill-preview', textContent: `👁 ${st.previewCount}` }));
+            pills.appendChild(el('span', { className: 'access-pill access-pill-preview' },
+              svgIcon('ic-eye'),
+              String(st.previewCount),
+            ));
           }
           if (st.downloadCount > 0) {
-            pills.appendChild(el('span', { className: 'access-pill access-pill-download', textContent: `⬇ ${st.downloadCount}` }));
+            pills.appendChild(el('span', { className: 'access-pill access-pill-download' },
+              svgIcon('ic-download'),
+              String(st.downloadCount),
+            ));
           }
           nameCell.appendChild(pills);
         }
       }
 
-      frag.appendChild(el('div', { className: 'file-row' },
+      frag.appendChild(el('div', { className: `file-row${rowHasAccess ? ' has-access' : ''}` },
         el('label', { className: 'chk-wrap' }, chk),
         nameCell,
         el('span', { className: 'col-size hide-xs', textContent: entry.isDir ? '—' : formatBytes(entry.size) }),
@@ -2420,7 +2450,7 @@
       return;
     }
     const totalBytes = items.reduce((sum, it) => sum + (it.file.size || 0), 0);
-    const task = addTransfer(`📁 ${folderName}`, totalBytes, items.length);
+    const task = addTransfer(folderName, totalBytes, items.length);
     const dir = target === 'dir' ? state.currentPath : '';
 
     try {
@@ -2719,6 +2749,29 @@
     if (prevVal && urls.some((u) => u.url === prevVal)) {
       sel.value = prevVal;
     }
+    const passPort = $('host-pass-port');
+    if (passPort) {
+      let portStr = st.port ? String(st.port) : '';
+      if (!portStr) {
+        try { portStr = new URL(sel.value || window.location.origin).port; } catch {}
+      }
+      passPort.textContent = portStr ? `:${portStr}` : '';
+    }
+    const passAdapter = $('host-pass-adapter');
+    if (passAdapter) {
+      const activeU = urls.find((u) => u.url === sel.value) || urls[0];
+      passAdapter.textContent = activeU && activeU.interface && activeU.interface !== 'local' && activeU.interface !== 'current'
+        ? activeU.interface
+        : 'LAN';
+    }
+    const passMode = $('host-pass-mode');
+    if (passMode) {
+      passMode.textContent = st.paused ? 'PAUSED' : (st.dirPaused ? 'STREAM' : (st.readOnly ? 'RO' : 'R/W'));
+    }
+    const passProto = $('host-pass-proto');
+    if (passProto) passProto.textContent = st.https ? 'HTTPS' : 'HTTP';
+    const passPeers = $('host-pass-peers');
+    if (passPeers) passPeers.textContent = String(state.peers.length || 0);
     updateHostQRImage();
   }
 
@@ -2924,9 +2977,9 @@
 
   function accessActionMeta(action) {
     switch (action) {
-      case 'download': return { label: t('access.actionDownload'), toastKey: 'access.toastDownload', cls: 'download', icon: '⬇' };
-      case 'zip': return { label: t('access.actionZip'), toastKey: 'access.toastZip', cls: 'zip', icon: '📦' };
-      default: return { label: t('access.actionPreview'), toastKey: 'access.toastPreview', cls: 'preview', icon: '👁' };
+      case 'download': return { label: t('access.actionDownload'), toastKey: 'access.toastDownload', cls: 'download', iconId: 'ic-download' };
+      case 'zip': return { label: t('access.actionZip'), toastKey: 'access.toastZip', cls: 'zip', iconId: 'ic-archive' };
+      default: return { label: t('access.actionPreview'), toastKey: 'access.toastPreview', cls: 'preview', iconId: 'ic-eye' };
     }
   }
 
@@ -2948,7 +3001,7 @@
     list.innerHTML = '';
     if (filtered.length === 0) {
       list.appendChild(el('div', { className: 'empty-state' },
-        el('div', { className: 'empty-icon', textContent: '👀' }),
+        el('div', { className: 'empty-icon', 'aria-hidden': 'true' }, svgIcon('ic-eye', 'empty-svg')),
         el('p', { className: 'empty-title', textContent: state.accessLogs.length === 0 ? t('access.emptyTitle') : t('access.emptyFilteredTitle') }),
         el('p', { className: 'empty-desc', textContent: t('access.emptyDesc') }),
       ));
@@ -2978,7 +3031,10 @@
       main.appendChild(metaRow);
 
       frag.appendChild(el('div', { className: 'access-item' },
-        el('span', { className: `access-action-tag ${meta.cls}`, textContent: `${meta.icon} ${meta.label}` }),
+        el('span', { className: `access-action-tag ${meta.cls}` },
+          svgIcon(meta.iconId),
+          meta.label,
+        ),
         main,
       ));
     }

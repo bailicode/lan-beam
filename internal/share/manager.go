@@ -1271,16 +1271,20 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
   %s
   <style>
     :root {
-      --bg: #f4f5f7;
-      --surface: #ffffff;
-      --border: #e5e7eb;
-      --text: #111827;
-      --text-muted: #6b7280;
-      --primary: #2563eb;
-      --primary-hover: #1d4ed8;
-      --warning: #d97706;
-      --warning-soft: #fffbeb;
-      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+      --bg: #E6E8EB;
+      --surface: #FFFFFF;
+      --border: #CFD4DC;
+      --pass-border: #0B0D10;
+      --ink-bar: #0B0D10;
+      --ink-bar-fg: #F5F6F8;
+      --text: #0B0D10;
+      --text-muted: #47515E;
+      --primary: #0B0D10;
+      --primary-hover: #20262E;
+      --primary-fg: #FFFFFF;
+      --signal: #FFD400;
+      --signal-fg: #0B0D10;
+      --shadow-md: 0 10px 28px rgba(11, 13, 16, 0.16);
       --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", Roboto, sans-serif;
     }
     :root:lang(ja) {
@@ -1288,16 +1292,20 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0b0f17;
-        --surface: #131926;
-        --border: #232c40;
-        --text: #f3f4f6;
-        --text-muted: #9ca3af;
-        --primary: #3b82f6;
-        --primary-hover: #60a5fa;
-        --warning: #fbbf24;
-        --warning-soft: rgba(245, 158, 11, 0.15);
-        --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.55);
+        --bg: #0B0D10;
+        --surface: #13171E;
+        --border: #2B3442;
+        --pass-border: #475569;
+        --ink-bar: #07090C;
+        --ink-bar-fg: #F2F4F7;
+        --text: #F2F4F7;
+        --text-muted: #B0B9C6;
+        --primary: #F2F4F7;
+        --primary-hover: #FFFFFF;
+        --primary-fg: #0B0D10;
+        --signal: #FFD400;
+        --signal-fg: #0B0D10;
+        --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.65);
       }
     }
     *, *::before, *::after { box-sizing: border-box; }
@@ -1322,8 +1330,8 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       padding: 3px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 999px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+      border-radius: 4px;
+      box-shadow: 0 2px 8px rgba(11, 13, 16, 0.08);
       z-index: 10;
     }
     .lang-btn {
@@ -1332,16 +1340,16 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       color: var(--text-muted);
       font-family: inherit;
       font-size: 12px;
-      font-weight: 500;
+      font-weight: 600;
       padding: 4px 9px;
-      border-radius: 999px;
+      border-radius: 3px;
       cursor: pointer;
-      transition: background 0.15s, color 0.15s;
+      transition: background 0.12s, color 0.12s;
     }
     .lang-btn:hover { color: var(--text); }
     .lang-btn.active {
       background: var(--primary);
-      color: #fff;
+      color: var(--primary-fg);
     }
     .screen {
       min-height: 100dvh;
@@ -1354,17 +1362,28 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       width: 100%%;
       max-width: 400px;
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 32px 28px;
+      border: 1px solid var(--pass-border);
+      border-radius: 6px;
+      overflow: hidden;
       box-shadow: var(--shadow-md);
       text-align: center;
     }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 18px 22px;
+      background: var(--ink-bar);
+      color: var(--ink-bar-fg);
+    }
+    .card-body {
+      padding: 24px 24px 26px;
+    }
     .logo-wrap {
-      width: 60px;
-      height: 60px;
-      margin: 0 auto 14px;
-      filter: drop-shadow(0 3px 8px rgba(15, 23, 42, 0.14));
+      width: 34px;
+      height: 34px;
+      flex-shrink: 0;
     }
     .logo-wrap svg {
       display: block;
@@ -1375,29 +1394,24 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      padding: 4px 12px;
-      border-radius: 999px;
-      background: var(--warning-soft);
-      color: var(--warning);
-      font-size: 12.5px;
-      font-weight: 600;
-      margin-bottom: 12px;
+      padding: 4px 11px;
+      border-radius: 4px;
+      background: var(--signal);
+      color: var(--signal-fg);
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 14px;
     }
     .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%%;
-      background: var(--warning);
-      animation: pulse 1.6s ease-in-out infinite;
-    }
-    @keyframes pulse {
-      0%%, 100%% { opacity: 1; transform: scale(1); }
-      50%% { opacity: 0.45; transform: scale(0.85); }
+      background: var(--signal-fg);
     }
     h1 {
-      margin: 0 0 8px;
-      font-size: 20px;
-      font-weight: 600;
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
     }
     .desc {
       margin: 0 0 14px;
@@ -1406,21 +1420,21 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
     }
     .status {
       margin: 0 0 20px;
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--text-muted);
     }
     .btn {
       width: 100%%;
       padding: 9px 14px;
-      border-radius: 8px;
-      border: none;
+      border-radius: 4px;
+      border: 1px solid var(--primary);
       background: var(--primary);
-      color: #fff;
+      color: var(--primary-fg);
       font-family: inherit;
-      font-size: 14px;
-      font-weight: 500;
+      font-size: 13.5px;
+      font-weight: 600;
       cursor: pointer;
-      transition: background 0.15s;
+      transition: background 0.12s;
     }
     .btn:hover:not(:disabled) { background: var(--primary-hover); }
     .btn:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -1434,12 +1448,16 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
   </nav>
   <main class="screen">
     <section class="card" role="status" aria-live="polite">
-      %s
-      <div class="badge"><span class="dot"></span><span id="badge-text">%s</span></div>
-      <h1 id="page-heading">%s</h1>
-      <p id="desc-text" class="desc">%s</p>
-      <p id="status-text" class="status">%s</p>
-      <button id="retry-btn" type="button" class="btn">%s</button>
+      <div class="card-head">
+        %s
+        <h1 id="page-heading">%s</h1>
+      </div>
+      <div class="card-body">
+        <div class="badge"><span class="dot"></span><span id="badge-text">%s</span></div>
+        <p id="desc-text" class="desc">%s</p>
+        <p id="status-text" class="status">%s</p>
+        <button id="retry-btn" type="button" class="btn">%s</button>
+      </div>
     </section>
   </main>
   <script>
@@ -1585,8 +1603,8 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
 		langBtnClass(i18n.LangJA), langBtnPressed(i18n.LangJA),
 		langBtnClass(i18n.LangEN), langBtnPressed(i18n.LangEN),
 		logoBlock,
-		escapedBadge,
 		escapedTitle,
+		escapedBadge,
 		escapedDesc,
 		escapedWaiting,
 		escapedRetryBtn,
