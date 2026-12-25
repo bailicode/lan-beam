@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const (
@@ -109,12 +112,13 @@ func RelaunchSelf(origArgs []string, openWindow bool) error {
 		defaultAutoRestartMax,
 		defaultAutoRestartWindow,
 	)
+	lang := currentDesktopLanguage()
 	if !allowed {
-		return fmt.Errorf("自动重启触发频率过高（%d 秒内已重启 %d 次），已熔断停止重启", int(defaultAutoRestartWindow.Seconds()), defaultAutoRestartMax)
+		return errors.New(i18n.T(lang, "desktop.err.restart_rate_limited", int(defaultAutoRestartWindow.Seconds()), defaultAutoRestartMax))
 	}
 	exePath, err := os.Executable()
 	if err != nil || exePath == "" {
-		return fmt.Errorf("定位当前可执行文件失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.locate_executable"), err)
 	}
 	args := BuildRestartArgs(origArgs, openWindow)
 	cmd := exec.Command(exePath, args...)
@@ -125,7 +129,7 @@ func RelaunchSelf(origArgs []string, openWindow bool) error {
 		cmd.Dir = filepath.Dir(exePath)
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动新进程失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.launch_process"), err)
 	}
 	return nil
 }

@@ -565,17 +565,18 @@ func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
 }
 
-func (s *Server) handleTLSCACert(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleTLSCACert(w http.ResponseWriter, r *http.Request) {
+	reqLang := resolveRequestLang(r, s.GetLanguage())
 	s.hooksMu.RLock()
 	fn := s.caCertFn
 	s.hooksMu.RUnlock()
 	if fn == nil {
-		writeJSONError(w, http.StatusNotFound, "local root CA certificate is not active")
+		writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.tls.err.ca_unavailable"))
 		return
 	}
 	pemBytes := fn()
 	if len(pemBytes) == 0 {
-		writeJSONError(w, http.StatusNotFound, "local root CA certificate is not available")
+		writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.tls.err.ca_unavailable"))
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
@@ -745,13 +746,14 @@ func (s *Server) handleRTCSignal(w http.ResponseWriter, r *http.Request) {
 		writePausedJSON(w, r, s.GetLanguage())
 		return
 	}
+	reqLang := resolveRequestLang(r, s.GetLanguage())
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRTCSignalBodyBytes+1))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "failed to read signaling body")
+		writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.rtc.err.read_body"))
 		return
 	}
 	if len(raw) > maxRTCSignalBodyBytes {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "signaling payload too large (max 64KB)")
+		writeJSONError(w, http.StatusRequestEntityTooLarge, i18n.T(reqLang, "server.rtc.err.payload_too_large"))
 		return
 	}
 	var req struct {
@@ -768,25 +770,25 @@ func (s *Server) handleRTCSignal(w http.ResponseWriter, r *http.Request) {
 	req.To = strings.TrimSpace(req.To)
 	req.Type = strings.TrimSpace(req.Type)
 	if req.From == "" || req.To == "" || req.From == req.To {
-		writeJSONError(w, http.StatusBadRequest, "invalid signaling sender or recipient")
+		writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.rtc.err.invalid_peers"))
 		return
 	}
 	if !allowedRTCSignalTypes[req.Type] {
-		writeJSONError(w, http.StatusBadRequest, "unsupported signaling message type")
+		writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.rtc.err.unsupported_type"))
 		return
 	}
 	fromPeer, ok := s.hub.PeerByID(req.From)
 	if !ok {
-		writeJSONError(w, http.StatusForbidden, "unknown signaling sender")
+		writeJSONError(w, http.StatusForbidden, i18n.T(reqLang, "server.rtc.err.unknown_sender"))
 		return
 	}
 	reqIP := clientIP(r)
 	if fromPeer.IP != "" && reqIP != "" && fromPeer.IP != reqIP {
-		writeJSONError(w, http.StatusForbidden, "signaling sender IP mismatch")
+		writeJSONError(w, http.StatusForbidden, i18n.T(reqLang, "server.rtc.err.sender_ip_mismatch"))
 		return
 	}
 	if _, ok := s.hub.PeerByID(req.To); !ok {
-		writeJSONError(w, http.StatusNotFound, "target peer is offline")
+		writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.rtc.err.peer_offline"))
 		return
 	}
 	envelope := map[string]any{
@@ -799,7 +801,7 @@ func (s *Server) handleRTCSignal(w http.ResponseWriter, r *http.Request) {
 		"sentAt":   time.Now(),
 	}
 	if !s.hub.SendToPeer(req.To, "rtc.signal", envelope) {
-		writeJSONError(w, http.StatusNotFound, "target peer unavailable")
+		writeJSONError(w, http.StatusNotFound, i18n.T(reqLang, "server.rtc.err.peer_unavailable"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

@@ -180,9 +180,9 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.opts.DirPaused, "pause-dir", false, i18n.T(helpLang, "cli.flag.pause_dir"))
 	fs.BoolVar(&cfg.opts.AllowDelete, "allow-delete", false, i18n.T(helpLang, "cli.flag.allow_delete"))
 	fs.BoolVar(&cfg.opts.Persist, "persist", false, i18n.T(helpLang, "cli.flag.persist"))
-	fs.BoolVar(&cfg.opts.HTTPS, "https", false, "启用局域网 HTTPS 加密传输（自动生成本地根 CA 或配合自定义证书）")
-	fs.StringVar(&cfg.opts.TLSCertFile, "tls-cert", "", "自定义 TLS 证书路径（PEM 格式，须与 --tls-key 成对使用）")
-	fs.StringVar(&cfg.opts.TLSKeyFile, "tls-key", "", "自定义 TLS 私钥路径（PEM 格式，须与 --tls-cert 成对使用）")
+	fs.BoolVar(&cfg.opts.HTTPS, "https", false, i18n.T(helpLang, "cli.flag.https"))
+	fs.StringVar(&cfg.opts.TLSCertFile, "tls-cert", "", i18n.T(helpLang, "cli.flag.tls_cert"))
+	fs.StringVar(&cfg.opts.TLSKeyFile, "tls-key", "", i18n.T(helpLang, "cli.flag.tls_key"))
 	fs.StringVar(&cfg.opts.Title, "title", "", i18n.T(helpLang, "cli.flag.title"))
 	fs.StringVar(&cfg.opts.Language, "lang", "", i18n.T(helpLang, "cli.flag.lang"))
 	fs.BoolVar(&cfg.opts.OpenBrowser, "open", false, i18n.T(helpLang, "cli.flag.open"))
@@ -450,10 +450,11 @@ func runDesktop(cfg cliConfig) {
 		BeforeRestart: releaseResources,
 	})
 	if errors.Is(runErr, desktop.ErrRestartRequested) {
+		restartLang := i18n.Resolve(mgr.Status().Language)
 		releaseResources()
 		if err := desktop.RelaunchSelf(os.Args[1:], true); err != nil {
 			desktop.AttachParentConsole()
-			fmt.Fprintf(os.Stderr, "lanbeam auto-restart error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "%s\n", i18n.T(restartLang, "cli.err.auto_restart", err))
 			os.Exit(1)
 		}
 		return
@@ -523,7 +524,7 @@ func printBanner(out io.Writer, opts share.Options, port int, urls []share.Addre
 	lang := opts.EffectiveLanguage()
 	title := i18n.ResolveTitle(opts.Title, lang)
 
-	modes := make([]string, 0, 5)
+	modes := make([]string, 0, 6)
 	if opts.ReadOnly {
 		modes = append(modes, i18n.T(lang, "cli.banner.mode.readonly"))
 	} else {
@@ -548,7 +549,7 @@ func printBanner(out io.Writer, opts share.Options, port int, urls []share.Addre
 		modes = append(modes, i18n.T(lang, "cli.banner.mode.memory_only"))
 	}
 	if opts.HTTPS {
-		modes = append(modes, "HTTPS 加密")
+		modes = append(modes, i18n.T(lang, "cli.banner.mode.https"))
 	}
 
 	inboxDisplay := i18n.T(lang, "cli.banner.inbox_root")

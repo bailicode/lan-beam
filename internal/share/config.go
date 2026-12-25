@@ -1,6 +1,7 @@
 package share
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -125,7 +126,7 @@ func (o *Options) Normalize() error {
 	certSet := strings.TrimSpace(o.TLSCertFile) != ""
 	keySet := strings.TrimSpace(o.TLSKeyFile) != ""
 	if certSet != keySet {
-		return fmt.Errorf("TLS certificate and key must be provided together (--tls-cert and --tls-key)")
+		return errors.New(i18n.T(o.EffectiveLanguage(), "server.tls.err.cert_key_pair_required"))
 	}
 	o.TLSCertFile = strings.TrimSpace(o.TLSCertFile)
 	o.TLSKeyFile = strings.TrimSpace(o.TLSKeyFile)

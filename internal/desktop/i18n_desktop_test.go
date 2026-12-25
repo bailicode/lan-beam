@@ -1,8 +1,11 @@
 package desktop
 
 import (
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/bailicode/lan-beam/internal/i18n"
@@ -19,20 +22,22 @@ func TestDesktopTrayTooltipsAndBalloonsFitWin32UTF16Limits(t *testing.T) {
 		maxBalloonTitleUnits = win32TrayBalloonTitleUTF16Limit - 1 // 63 + NUL
 		maxBalloonBodyUnits  = win32TrayBalloonBodyUTF16Limit - 1  // 255 + NUL
 		sampleLongURL        = "http://192.168.254.254:65535"
+		sampleLongHTTPSURL   = "https://192.168.254.254:65535"
 	)
 
 	for _, lang := range i18n.Supported {
 		t.Run(lang, func(t *testing.T) {
 			appTitle := i18n.DefaultTitle(lang)
 
-			// 1. All tray tooltip states must fit inside NOTIFYICONDATAW.szTip ([128]uint16).
+			// 1. All tray tooltip states (HTTP and HTTPS) must fit inside NOTIFYICONDATAW.szTip ([128]uint16).
 			tips := []struct {
 				name string
 				text string
 			}{
-				{"active", formatTrayTooltip(lang, appTitle, sampleLongURL, false, false)},
-				{"paused", formatTrayTooltip(lang, appTitle, sampleLongURL, true, false)},
-				{"dir_paused", formatTrayTooltip(lang, appTitle, sampleLongURL, false, true)},
+				{"active_http", formatTrayTooltip(lang, appTitle, sampleLongURL, false, false)},
+				{"active_https", formatTrayTooltip(lang, appTitle, sampleLongHTTPSURL, false, false)},
+				{"paused", formatTrayTooltip(lang, appTitle, sampleLongHTTPSURL, true, false)},
+				{"dir_paused", formatTrayTooltip(lang, appTitle, sampleLongHTTPSURL, false, true)},
 			}
 			for _, tc := range tips {
 				if strings.TrimSpace(tc.text) == "" {
@@ -56,6 +61,7 @@ func TestDesktopTrayTooltipsAndBalloonsFitWin32UTF16Limits(t *testing.T) {
 			t1, b1 := balloonWebView2Fallback(lang)
 			t2, b2 := balloonTrayMinimized(lang)
 			t3, b3 := balloonURLCopied(lang, sampleLongURL)
+			t3s, b3s := balloonURLCopied(lang, sampleLongHTTPSURL)
 			t4, b4 := balloonIdleEnabled(lang, share.MaxTrayIdlePauseMinutes)
 			t5, b5 := balloonIdleDisabled(lang)
 			t6, b6 := balloonFirewallOK(lang)
@@ -65,7 +71,8 @@ func TestDesktopTrayTooltipsAndBalloonsFitWin32UTF16Limits(t *testing.T) {
 			balloons := []balloonCase{
 				{"webview2_fallback", t1, b1},
 				{"tray_minimized", t2, b2},
-				{"url_copied", t3, b3},
+				{"url_copied_http", t3, b3},
+				{"url_copied_https", t3s, b3s},
 				{"idle_enabled", t4, b4},
 				{"idle_disabled", t5, b5},
 				{"fw_ok", t6, b6},
@@ -142,5 +149,47 @@ func TestDesktopLocalizationDistinctAcrossLanguagesAndTitleResolution(t *testing
 	}
 	if got := resolveDesktopTitle(share.HostStatus{Language: i18n.LangJA, Title: "Studio Transfer"}, i18n.DefaultTitleZH); got != "Studio Transfer" {
 		t.Fatalf("resolveDesktopTitle custom = %q, want Studio Transfer", got)
+	}
+}
+
+func TestDesktopRestartAndUpdaterErrorLocalization(t *testing.T) {
+	prevLang := currentDesktopLanguage()
+	t.Cleanup(func() { setCurrentDesktopLanguage(prevLang) })
+
+	tmp := t.TempDir()
+	evilZip := filepath.Join(tmp, "evil.zip")
+	createTestZip(t, evilZip, map[string][]byte{"../LanBeam.exe": []byte("EVIL")})
+	missZip := filepath.Join(tmp, "miss.zip")
+	createTestZip(t, missZip, map[string][]byte{"README.md": []byte("hi")})
+
+	now := time.Now().Unix()
+	saturatedHistory := fmt.Sprintf("%d,%d,%d", now-5, now-3, now-1)
+	t.Setenv(restartHistoryEnvName, saturatedHistory)
+
+	cases := []struct {
+		lang        string
+		wantRestart string
+		wantUnsafe  string
+		wantMissing string
+	}{
+		{i18n.LangZH, "已熔断停止重启", "不安全路径", "未找到 LanBeam.exe"},
+		{i18n.LangJA, "自動再起動の頻度が高すぎます", "安全でないパス", "LanBeam.exe が見つかりません"},
+		{i18n.LangEN, "circuit breaker tripped", "unsafe path", "LanBeam.exe not found"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			setCurrentDesktopLanguage(tc.lang)
+
+			if err := RelaunchSelf(nil, true); err == nil || !strings.Contains(err.Error(), tc.wantRestart) {
+				t.Errorf("RelaunchSelf(%s) err = %v, want substring %q", tc.lang, err, tc.wantRestart)
+			}
+			if err := ExtractPortableBinaryFromZip(evilZip, "LanBeam.exe", filepath.Join(tmp, tc.lang+"-evil.exe")); err == nil || !strings.Contains(err.Error(), tc.wantUnsafe) {
+				t.Errorf("ExtractPortableBinaryFromZip(evil, %s) err = %v, want substring %q", tc.lang, err, tc.wantUnsafe)
+			}
+			if err := ExtractPortableBinaryFromZip(missZip, "LanBeam.exe", filepath.Join(tmp, tc.lang+"-miss.exe")); err == nil || !strings.Contains(err.Error(), tc.wantMissing) {
+				t.Errorf("ExtractPortableBinaryFromZip(miss, %s) err = %v, want substring %q", tc.lang, err, tc.wantMissing)
+			}
+		})
 	}
 }

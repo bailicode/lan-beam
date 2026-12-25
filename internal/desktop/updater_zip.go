@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bailicode/lan-beam/internal/i18n"
 )
 
 const maxExtractedBinaryBytes = 150 << 20 // 150 MiB zip-bomb guard
@@ -15,16 +17,17 @@ const maxExtractedBinaryBytes = 150 << 20 // 150 MiB zip-bomb guard
 // ExtractPortableBinaryFromZip safely extracts targetFileName (e.g. "LanBeam.exe") from zipPath
 // into destPath while blocking Zip-Slip path traversal and oversized uncompressed entries.
 func ExtractPortableBinaryFromZip(zipPath, targetFileName, destPath string) error {
+	lang := currentDesktopLanguage()
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return fmt.Errorf("打开更新压缩包失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.open_update_zip"), err)
 	}
 	defer zr.Close()
 
 	var matched *zip.File
 	for _, f := range zr.File {
 		if strings.Contains(f.Name, "..") || strings.HasPrefix(f.Name, "/") || strings.HasPrefix(f.Name, `\`) || strings.ContainsRune(f.Name, ':') {
-			return fmt.Errorf("更新包包含不安全路径: %q", f.Name)
+			return errors.New(i18n.T(lang, "desktop.err.unsafe_zip_path", f.Name))
 		}
 		if f.FileInfo().IsDir() {
 			continue
@@ -36,38 +39,38 @@ func ExtractPortableBinaryFromZip(zipPath, targetFileName, destPath string) erro
 		}
 	}
 	if matched == nil {
-		return fmt.Errorf("更新包中未找到 %s", targetFileName)
+		return errors.New(i18n.T(lang, "desktop.err.zip_binary_missing", targetFileName))
 	}
 	if matched.UncompressedSize64 > maxExtractedBinaryBytes {
-		return fmt.Errorf("更新包内 %s 体积超出安全上限", targetFileName)
+		return errors.New(i18n.T(lang, "desktop.err.zip_binary_too_large", targetFileName))
 	}
 
 	rc, err := matched.Open()
 	if err != nil {
-		return fmt.Errorf("读取更新包内 %s 失败: %w", targetFileName, err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.read_zip_binary", targetFileName), err)
 	}
 	defer rc.Close()
 
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
-		return fmt.Errorf("创建暂存目录失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.create_staging_dir"), err)
 	}
 	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
-		return fmt.Errorf("创建暂存程序失败: %w", err)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.create_staged_binary"), err)
 	}
 	written, copyErr := io.Copy(out, io.LimitReader(rc, maxExtractedBinaryBytes+1))
 	closeErr := out.Close()
 	if copyErr != nil {
 		_ = os.Remove(destPath)
-		return fmt.Errorf("解压更新文件失败: %w", copyErr)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.extract_update_file"), copyErr)
 	}
 	if closeErr != nil {
 		_ = os.Remove(destPath)
-		return fmt.Errorf("保存暂存程序失败: %w", closeErr)
+		return fmt.Errorf("%s: %w", i18n.T(lang, "desktop.err.save_staged_binary"), closeErr)
 	}
 	if written == 0 || written > maxExtractedBinaryBytes {
 		_ = os.Remove(destPath)
-		return errors.New("解压后的程序体积异常")
+		return errors.New(i18n.T(lang, "desktop.err.extracted_binary_size"))
 	}
 	return nil
 }
