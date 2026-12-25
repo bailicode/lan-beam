@@ -1271,16 +1271,19 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
   %s
   <style>
     :root {
-      --bg: #f4f5f7;
-      --surface: #ffffff;
-      --border: #e5e7eb;
-      --text: #111827;
-      --text-muted: #6b7280;
-      --primary: #2563eb;
-      --primary-hover: #1d4ed8;
-      --warning: #d97706;
-      --warning-soft: #fffbeb;
-      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+      color-scheme: light;
+      --bg: #eff1f4;
+      --surface: #fbfcfd;
+      --border: #dce1e7;
+      --text: #15181f;
+      --text-muted: #4f5562;
+      --primary: #0d6268;
+      --action-bg: #181c24;
+      --action-bg-hover: #2b313e;
+      --action-fg: #fbfcfd;
+      --warning: #92400e;
+      --warning-soft: rgba(146, 64, 14, 0.10);
+      --shadow-md: 0 10px 28px rgba(21, 24, 31, 0.12);
       --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", Roboto, sans-serif;
     }
     :root:lang(ja) {
@@ -1288,19 +1291,30 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0b0f17;
-        --surface: #131926;
-        --border: #232c40;
-        --text: #f3f4f6;
-        --text-muted: #9ca3af;
-        --primary: #3b82f6;
-        --primary-hover: #60a5fa;
-        --warning: #fbbf24;
-        --warning-soft: rgba(245, 158, 11, 0.15);
-        --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.55);
+        color-scheme: dark;
+        --bg: #111317;
+        --surface: #181b21;
+        --border: #282c36;
+        --text: #f1efea;
+        --text-muted: #9fa4af;
+        --primary: #45c4bc;
+        --action-bg: #f1efea;
+        --action-bg-hover: #dfdcd5;
+        --action-fg: #121418;
+        --warning: #f2b441;
+        --warning-soft: rgba(242, 180, 65, 0.14);
+        --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.55);
       }
+      .logo-wrap { border-radius: 13px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
     }
     *, *::before, *::after { box-sizing: border-box; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
     html, body {
       margin: 0;
       padding: 0;
@@ -1311,6 +1325,10 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       font-size: 14px;
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+    }
+    button:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
     }
     .lang-switcher {
       position: fixed;
@@ -1323,7 +1341,7 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 999px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+      box-shadow: 0 2px 8px rgba(22, 24, 29, 0.08);
       z-index: 10;
     }
     .lang-btn {
@@ -1336,12 +1354,12 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       padding: 4px 9px;
       border-radius: 999px;
       cursor: pointer;
-      transition: background 0.15s, color 0.15s;
+      transition: background 0.14s, color 0.14s;
     }
     .lang-btn:hover { color: var(--text); }
     .lang-btn.active {
-      background: var(--primary);
-      color: #fff;
+      background: var(--action-bg);
+      color: var(--action-fg);
     }
     .screen {
       min-height: 100dvh;
@@ -1352,19 +1370,20 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
     }
     .card {
       width: 100%%;
-      max-width: 400px;
+      max-width: 390px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 14px;
+      border-radius: 12px;
       padding: 32px 28px;
       box-shadow: var(--shadow-md);
       text-align: center;
     }
     .logo-wrap {
-      width: 60px;
-      height: 60px;
+      width: 56px;
+      height: 56px;
       margin: 0 auto 14px;
-      filter: drop-shadow(0 3px 8px rgba(15, 23, 42, 0.14));
+      border-radius: 13px;
+      overflow: hidden;
     }
     .logo-wrap svg {
       display: block;
@@ -1375,34 +1394,30 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      padding: 4px 12px;
+      padding: 3px 11px;
       border-radius: 999px;
       background: var(--warning-soft);
       color: var(--warning);
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
       margin-bottom: 12px;
     }
     .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%%;
       background: var(--warning);
-      animation: pulse 1.6s ease-in-out infinite;
-    }
-    @keyframes pulse {
-      0%%, 100%% { opacity: 1; transform: scale(1); }
-      50%% { opacity: 0.45; transform: scale(0.85); }
     }
     h1 {
       margin: 0 0 8px;
-      font-size: 20px;
-      font-weight: 600;
+      font-size: 19px;
+      font-weight: 630;
+      letter-spacing: -0.02em;
     }
     .desc {
       margin: 0 0 14px;
       color: var(--text-muted);
-      font-size: 13.5px;
+      font-size: 13px;
     }
     .status {
       margin: 0 0 20px;
@@ -1412,18 +1427,21 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
     .btn {
       width: 100%%;
       padding: 9px 14px;
-      border-radius: 8px;
-      border: none;
-      background: var(--primary);
-      color: #fff;
+      border-radius: 7px;
+      border: 1px solid var(--action-bg);
+      background: var(--action-bg);
+      color: var(--action-fg);
       font-family: inherit;
       font-size: 14px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 0.15s;
+      transition: background 0.14s, border-color 0.14s;
     }
-    .btn:hover:not(:disabled) { background: var(--primary-hover); }
-    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn:hover:not(:disabled) {
+      background: var(--action-bg-hover);
+      border-color: var(--action-bg-hover);
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
   </style>
 </head>
 <body>

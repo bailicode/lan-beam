@@ -91,7 +91,78 @@
     updateState: null,
     autoInstallAfterDownload: false,
     checkingUpdate: false,
+    lastFocusedBeforeModal: null,
   };
+
+  // ---- Minimalist One-Color SVG Icons ----
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICON_DEFS = {
+    folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z'],
+    image: [{ tag: 'rect', x: 3, y: 3, width: 18, height: 18, rx: 2 }, { tag: 'circle', cx: 9, cy: 9, r: 2 }, 'm21 15-5-5L5 21'],
+    video: [{ tag: 'rect', x: 2, y: 5, width: 15, height: 14, rx: 2 }, 'm17 10 5-3v10l-5-3Z'],
+    audio: ['M9 18V5l12-2v13', { tag: 'circle', cx: 6, cy: 18, r: 3 }, { tag: 'circle', cx: 18, cy: 16, r: 3 }],
+    pdf: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z', 'M14 2v6h6M9 15h6M9 11h2'],
+    archive: ['M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8', 'M3 4h18v4H3zM10 12h4'],
+    text: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z', 'M14 2v6h6M16 13H8M16 17H8'],
+    file: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z', 'M14 2v6h6'],
+    eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z', { tag: 'circle', cx: 12, cy: 12, r: 3 }],
+    download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm7 10 5 5 5-5M12 15V3'],
+    zip: ['M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8', 'M3 4h18v4H3zM10 12h4'],
+    close: ['M18 6 6 18M6 6l12 12'],
+    bolt: ['M13 2 3 14h8l-1 8 11-12h-8l0-8Z'],
+    harddrive: ['M22 12H2', 'M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z', 'M6 16h.01M10 16h.01'],
+    activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
+  };
+
+  function createIcon(name, size = 15, extraClass = '') {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', extraClass ? `ui-icon ${extraClass}` : 'ui-icon');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.75');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const shapes = ICON_DEFS[name] || ICON_DEFS.file;
+    for (const item of shapes) {
+      if (typeof item === 'string') {
+        const p = document.createElementNS(SVG_NS, 'path');
+        p.setAttribute('d', item);
+        svg.appendChild(p);
+      } else {
+        const node = document.createElementNS(SVG_NS, item.tag);
+        for (const [k, v] of Object.entries(item)) {
+          if (k !== 'tag') node.setAttribute(k, String(v));
+        }
+        svg.appendChild(node);
+      }
+    }
+    return svg;
+  }
+
+  function rememberModalFocus() {
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('.modal')) {
+      state.lastFocusedBeforeModal = active;
+    }
+  }
+
+  function restoreModalFocus() {
+    const target = state.lastFocusedBeforeModal;
+    state.lastFocusedBeforeModal = null;
+    if (!target || !target.isConnected || typeof target.focus !== 'function') return;
+    if (target.closest('.hidden')) return;
+    try {
+      target.focus({ preventScroll: true });
+    } catch {}
+  }
+
+  function anyModalOpen() {
+    return Array.from(document.querySelectorAll('.modal')).some((m) => !m.classList.contains('hidden'));
+  }
 
   // ---- Helpers ----
   const $ = (id) => document.getElementById(id);
@@ -352,7 +423,7 @@
         const body = $('preview-body');
         body.innerHTML = '';
         body.appendChild(el('div', { className: 'empty-state' },
-          el('div', { className: 'empty-icon', textContent: '💾' }),
+          el('div', { className: 'empty-icon' }, createIcon('harddrive', 26)),
           el('p', { className: 'empty-title', textContent: t('preview.binaryTitle') }),
           el('p', { className: 'empty-desc', textContent: t('preview.binaryDesc') }),
         ));
@@ -472,16 +543,8 @@
   }
 
   function fileIcon(kind) {
-    switch (kind) {
-      case 'folder': return '📁';
-      case 'image': return '🖼';
-      case 'video': return '🎬';
-      case 'audio': return '🎵';
-      case 'pdf': return '📕';
-      case 'archive': return '📦';
-      case 'text': return '📄';
-      default: return '💾';
-    }
+    const iconName = ['folder', 'image', 'video', 'audio', 'pdf', 'archive', 'text'].includes(kind) ? kind : 'file';
+    return createIcon(iconName, 16);
   }
 
   function buildLinkifiedNodes(text) {
@@ -528,6 +591,7 @@
   let dialogResolve = null;
   function openDialog({ title, message = '', inputDefault = null, placeholder = '', confirmText, danger = false }) {
     const okLabel = confirmText || t('common.ok');
+    rememberModalFocus();
     return new Promise((resolve) => {
       dialogResolve = resolve;
       $('dialog-title').textContent = title;
@@ -564,6 +628,7 @@
       dialogResolve = null;
       fn(result);
     }
+    if (!anyModalOpen()) restoreModalFocus();
   }
 
   // ---- Auth & Bootstrap ----
@@ -1094,6 +1159,7 @@
       toast(t('p2p.unsupported'), 'error');
       return;
     }
+    rememberModalFocus();
     state.activeP2PPeerId = peerId;
     state.activeP2PPeerName = peerName || '';
     state.p2pUnreadByPeer[peerId] = 0;
@@ -1280,7 +1346,7 @@
 
   function createEmptyStreamNode() {
     return el('div', { id: 'stream-empty', className: 'empty-state' },
-      el('div', { className: 'empty-icon', textContent: '⚡' }),
+      el('div', { className: 'empty-icon' }, createIcon('bolt', 26)),
       el('p', { className: 'empty-title', textContent: t('stream.emptyTitle') }),
       el('p', { className: 'empty-desc', textContent: t('stream.emptyDesc') }),
     );
@@ -1360,9 +1426,9 @@
       actions.appendChild(el('button', {
         className: 'btn btn-xs btn-ghost',
         title: t('stream.deleteCardTitle'),
-        textContent: '✕',
+        'aria-label': t('stream.deleteCardTitle'),
         onClick: () => deleteMessage(msg.id),
-      }));
+      }, createIcon('close', 13)));
     }
 
     const metaLeft = el('div', { className: 'msg-meta-left' },
@@ -1466,7 +1532,7 @@
     if (att.isDir) {
       return el('div', { className: 'att-card' },
         el('div', { className: 'att-card-left' },
-          el('div', { className: 'att-badge folder', textContent: '📁' }),
+          el('div', { className: 'att-badge folder' }, createIcon('folder', 18)),
           el('div', { className: 'att-info' },
             el('div', { className: 'att-name', textContent: att.name, title: att.name }),
             el('div', { className: 'att-sub', textContent: t('stream.folderMeta', { count: att.fileCount || 0, size: formatBytes(att.size) }) }),
@@ -1672,12 +1738,15 @@
     const isHost = !!(state.info && state.info.hostMode);
     const canDelete = state.info && !state.info.readOnly && state.info.allowDelete;
     for (const entry of state.files) {
+      let rowNode = null;
+      const isSelected = state.selectedPaths.has(entry.relPath);
       const chk = el('input', {
         type: 'checkbox',
-        checked: state.selectedPaths.has(entry.relPath),
+        checked: isSelected,
         onChange: (ev) => {
           if (ev.target.checked) state.selectedPaths.add(entry.relPath);
           else state.selectedPaths.delete(entry.relPath);
+          if (rowNode) rowNode.classList.toggle('is-selected', ev.target.checked);
           updateBatchBar();
         },
       });
@@ -1730,7 +1799,7 @@
       }
 
       const nameCell = el('div', { className: 'file-name-cell' },
-        el('span', { className: 'file-icon', textContent: fileIcon(entry.kind) }),
+        el('span', { className: `file-icon${entry.isDir ? ' is-folder' : ''}` }, fileIcon(entry.kind)),
         nameBtn,
       );
       if (isHost) {
@@ -1743,22 +1812,23 @@
           if (st.lastAt) tipParts.push(formatTime(st.lastAt));
           const pills = el('span', { className: 'file-access-pills', title: tipParts.join(' · ') });
           if (st.previewCount > 0) {
-            pills.appendChild(el('span', { className: 'access-pill access-pill-preview', textContent: `👁 ${st.previewCount}` }));
+            pills.appendChild(el('span', { className: 'access-pill access-pill-preview' }, createIcon('eye', 11), ` ${st.previewCount}`));
           }
           if (st.downloadCount > 0) {
-            pills.appendChild(el('span', { className: 'access-pill access-pill-download', textContent: `⬇ ${st.downloadCount}` }));
+            pills.appendChild(el('span', { className: 'access-pill access-pill-download' }, createIcon('download', 11), ` ${st.downloadCount}`));
           }
           nameCell.appendChild(pills);
         }
       }
 
-      frag.appendChild(el('div', { className: 'file-row' },
+      rowNode = el('div', { className: `file-row${isSelected ? ' is-selected' : ''}` },
         el('label', { className: 'chk-wrap' }, chk),
         nameCell,
         el('span', { className: 'col-size hide-xs', textContent: entry.isDir ? '—' : formatBytes(entry.size) }),
         el('span', { className: 'col-time hide-sm', textContent: formatTime(entry.modTime) }),
         actions,
-      ));
+      );
+      frag.appendChild(rowNode);
     }
     list.innerHTML = '';
     list.appendChild(frag);
@@ -1829,6 +1899,7 @@
   }
 
   async function renderPreviewModal(att, showGalleryNav) {
+    rememberModalFocus();
     const modal = $('preview-modal');
     const body = $('preview-body');
     body.innerHTML = '';
@@ -1860,7 +1931,7 @@
         if (data.binary) {
           if (state.previewState) state.previewState.binary = true;
           body.appendChild(el('div', { className: 'empty-state' },
-            el('div', { className: 'empty-icon', textContent: '💾' }),
+            el('div', { className: 'empty-icon' }, createIcon('harddrive', 26)),
             el('p', { className: 'empty-title', textContent: t('preview.binaryTitle') }),
             el('p', { className: 'empty-desc', textContent: t('preview.binaryDesc') }),
           ));
@@ -2566,6 +2637,7 @@
 
   // ---- QR Modal ----
   function openQRModal(preserveSelection = false) {
+    if (!preserveSelection) rememberModalFocus();
     const urls = (state.info && state.info.urls) ? state.info.urls : [{ url: window.location.origin, interface: t('qr.ifaceCurrent'), virtual: false, primary: true }];
     const sel = $('qr-url-select');
     const prevVal = preserveSelection ? sel.value : '';
@@ -2633,7 +2705,9 @@
     ws.classList.toggle('qr-collapsed', isHost && state.hostQrCollapsed);
     $('host-bar').classList.toggle('hidden', !isHost);
     $('host-qr-panel').classList.toggle('hidden', !isHost || state.hostQrCollapsed);
-    $('host-qr-toggle-btn').textContent = state.hostQrCollapsed ? t('host.showQR') : t('host.hideQR');
+    const qrToggleBtn = $('host-qr-toggle-btn');
+    qrToggleBtn.textContent = state.hostQrCollapsed ? t('host.showQR') : t('host.hideQR');
+    qrToggleBtn.classList.toggle('is-active', isHost && !state.hostQrCollapsed);
   }
 
   function renderHostStatus(st) {
@@ -2860,6 +2934,7 @@
   }
 
   function openHostUpdateModal() {
+    rememberModalFocus();
     $('host-update-modal').classList.remove('hidden');
     renderUpdateUI();
   }
@@ -2889,6 +2964,7 @@
   function openHostSettingsModal() {
     const st = state.hostStatus;
     if (!st) return;
+    rememberModalFocus();
     const cfgLang = $('cfg-language');
     if (cfgLang) cfgLang.value = I18n.normalizeLang(st.language) || I18n.getLang();
     $('hs-port').value = String(st.port || 7010);
@@ -2924,9 +3000,9 @@
 
   function accessActionMeta(action) {
     switch (action) {
-      case 'download': return { label: t('access.actionDownload'), toastKey: 'access.toastDownload', cls: 'download', icon: '⬇' };
-      case 'zip': return { label: t('access.actionZip'), toastKey: 'access.toastZip', cls: 'zip', icon: '📦' };
-      default: return { label: t('access.actionPreview'), toastKey: 'access.toastPreview', cls: 'preview', icon: '👁' };
+      case 'download': return { label: t('access.actionDownload'), toastKey: 'access.toastDownload', cls: 'download', iconName: 'download' };
+      case 'zip': return { label: t('access.actionZip'), toastKey: 'access.toastZip', cls: 'zip', iconName: 'zip' };
+      default: return { label: t('access.actionPreview'), toastKey: 'access.toastPreview', cls: 'preview', iconName: 'eye' };
     }
   }
 
@@ -2948,7 +3024,7 @@
     list.innerHTML = '';
     if (filtered.length === 0) {
       list.appendChild(el('div', { className: 'empty-state' },
-        el('div', { className: 'empty-icon', textContent: '👀' }),
+        el('div', { className: 'empty-icon' }, createIcon('activity', 26)),
         el('p', { className: 'empty-title', textContent: state.accessLogs.length === 0 ? t('access.emptyTitle') : t('access.emptyFilteredTitle') }),
         el('p', { className: 'empty-desc', textContent: t('access.emptyDesc') }),
       ));
@@ -2978,7 +3054,7 @@
       main.appendChild(metaRow);
 
       frag.appendChild(el('div', { className: 'access-item' },
-        el('span', { className: `access-action-tag ${meta.cls}`, textContent: `${meta.icon} ${meta.label}` }),
+        el('span', { className: `access-action-tag ${meta.cls}` }, createIcon(meta.iconName, 12), meta.label),
         main,
       ));
     }
@@ -3001,6 +3077,7 @@
   }
 
   function openAboutModal() {
+    rememberModalFocus();
     applyDisplayTitle();
     const verEl = $('about-version');
     if (verEl) {
@@ -3011,6 +3088,7 @@
   }
 
   async function openHostAccessModal() {
+    rememberModalFocus();
     state.unreadAccessCount = 0;
     updateAccessBadge();
     $('host-access-modal').classList.remove('hidden');
@@ -3420,6 +3498,7 @@
       if (onlyLanguageChanged) {
         setHostSettingsPinVisible(false);
         $('host-settings-modal').classList.add('hidden');
+        if (!anyModalOpen()) restoreModalFocus();
         await setLanguage(nextLang, { syncHost: true });
         toast(t('toast.settingsSaved'), 'success');
         return;
@@ -3448,6 +3527,7 @@
         });
         setHostSettingsPinVisible(false);
         $('host-settings-modal').classList.add('hidden');
+        if (!anyModalOpen()) restoreModalFocus();
         if ((res.portChanged || res.schemeChanged) && res.bootstrapUrl) {
           const isDesktopWebView = !!(window.chrome && window.chrome.webview);
           if (res.schemeChanged && isDesktopWebView) {
@@ -3634,12 +3714,14 @@
       if (ev.target.checked) state.files.forEach((f) => state.selectedPaths.add(f.relPath));
       else state.selectedPaths.clear();
       $('files-list').querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = ev.target.checked; });
+      $('files-list').querySelectorAll('.file-row').forEach((row) => { row.classList.toggle('is-selected', ev.target.checked); });
       updateBatchBar();
     });
 
     $('btn-batch-clear').addEventListener('click', () => {
       state.selectedPaths.clear();
       $('files-list').querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = false; });
+      $('files-list').querySelectorAll('.file-row').forEach((row) => { row.classList.remove('is-selected'); });
       updateBatchBar();
     });
     $('btn-batch-zip').addEventListener('click', downloadBatchZip);
@@ -3767,6 +3849,7 @@
           $(id).classList.add('hidden');
           if (id === 'preview-modal') releasePreviewMedia();
           if (id === 'host-settings-modal') setHostSettingsPinVisible(false);
+          if (!anyModalOpen()) restoreModalFocus();
         }
       });
     });
@@ -3782,19 +3865,26 @@
         else if (!$('preview-modal').classList.contains('hidden')) {
           $('preview-modal').classList.add('hidden');
           releasePreviewMedia();
+          if (!anyModalOpen()) restoreModalFocus();
         } else if (!$('qr-modal').classList.contains('hidden')) {
           $('qr-modal').classList.add('hidden');
+          if (!anyModalOpen()) restoreModalFocus();
         } else if (!$('about-modal').classList.contains('hidden')) {
           $('about-modal').classList.add('hidden');
+          if (!anyModalOpen()) restoreModalFocus();
         } else if (!$('host-access-modal').classList.contains('hidden')) {
           $('host-access-modal').classList.add('hidden');
+          if (!anyModalOpen()) restoreModalFocus();
         } else if (!$('host-settings-modal').classList.contains('hidden')) {
           setHostSettingsPinVisible(false);
           $('host-settings-modal').classList.add('hidden');
+          if (!anyModalOpen()) restoreModalFocus();
         } else if (!$('host-update-modal').classList.contains('hidden')) {
           $('host-update-modal').classList.add('hidden');
+          if (!anyModalOpen()) restoreModalFocus();
         } else if (!$('p2p-modal').classList.contains('hidden')) {
           $('p2p-modal').classList.add('hidden');
+          if (!anyModalOpen()) restoreModalFocus();
         }
       }
     });
