@@ -228,3 +228,42 @@ func TestParseCLIArgsNoDeelevateFlag(t *testing.T) {
 		t.Fatalf("expected --no-deelevate not to consume positional dir, got %+v", cfg)
 	}
 }
+
+func TestParseCLIArgsAndMergeHTTPSPrefs(t *testing.T) {
+	var buf bytes.Buffer
+	dir := t.TempDir()
+	cfg, err := parseCLIArgs([]string{"--https", "--tls-cert", "a.crt", "--tls-key", "a.key", dir}, &buf)
+	if err != nil {
+		t.Fatalf("parseCLIArgs https: %v", err)
+	}
+	if !cfg.opts.HTTPS || cfg.opts.TLSCertFile != "a.crt" || cfg.opts.TLSKeyFile != "a.key" || cfg.opts.RootDir != dir {
+		t.Fatalf("unexpected https cli cfg: %+v", cfg.opts)
+	}
+
+	cfg2, err := parseCLIArgs([]string{dir}, &buf)
+	if err != nil {
+		t.Fatalf("parseCLIArgs base: %v", err)
+	}
+	merged := mergeDesktopPrefs(cfg2, desktop.Preferences{HTTPS: true, TLSCertFile: "b.crt", TLSKeyFile: "b.key"})
+	if !merged.HTTPS || merged.TLSCertFile != "b.crt" || merged.TLSKeyFile != "b.key" {
+		t.Fatalf("expected https prefs merged, got %+v", merged)
+	}
+}
+
+func TestMergeDesktopPrefsAutoUpdateSettings(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := mergeDesktopPrefs(cfg, desktop.Preferences{
+		AutoUpdateDisabled:    true,
+		SkippedUpdateVersion:  "2.0.0",
+		LastUpdateCheckAt:     1700001234,
+		UpdateCheckDay:        "2026-12-24",
+		UpdateCheckCountToday: 2,
+	})
+	if !merged.AutoUpdateDisabled || merged.SkippedUpdateVersion != "2.0.0" || merged.LastUpdateCheckAt != 1700001234 || merged.UpdateCheckDay != "2026-12-24" || merged.UpdateCheckCountToday != 2 {
+		t.Fatalf("unexpected auto-update merge: %+v", merged)
+	}
+}

@@ -843,7 +843,14 @@ input:focus, textarea:focus, select:focus {
   transition: width 0.12s linear;
 }
 .progress-fill.done { background: var(--success); }
+.progress-fill.paused { background: var(--warning); }
 .progress-fill.error { background: var(--danger); }
+.transfer-ctrl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 
 /* Modals */
 .modal {
@@ -1257,6 +1264,150 @@ input[type="number"]:disabled {
 .tray-idle-minutes-field {
   padding-left: 22px;
 }
+.tls-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.host-tls-box {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--success-soft, rgba(22, 163, 74, 0.12));
+  color: var(--success, #16a34a);
+  font-size: 12px;
+  font-weight: 500;
+}
+.tls-info-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.tls-fp-row code {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  word-break: break-all;
+  color: var(--text);
+}
+.tls-ca-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tls-guide {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.tls-custom-details {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.tls-custom-details summary {
+  cursor: pointer;
+}
+.tls-custom-fields {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Host Software Update */
+.btn-update {
+  background: rgba(22, 163, 74, 0.14);
+  color: var(--success, #15803d);
+  border: 1px solid rgba(22, 163, 74, 0.35);
+  font-weight: 600;
+}
+.btn-update:hover {
+  background: rgba(22, 163, 74, 0.22);
+  border-color: rgba(22, 163, 74, 0.55);
+}
+.update-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.update-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.update-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.update-version-compare {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-release-link {
+  font-size: 12px;
+  color: var(--primary);
+  text-decoration: none;
+}
+.update-release-link:hover { text-decoration: underline; }
+.update-notes-box {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+.update-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.update-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+.update-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.update-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+.update-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 
 /* Host Access Activity */
 .host-access-badge {
@@ -1479,6 +1630,130 @@ input[type="number"]:disabled {
   margin-top: 4px;
   font-size: 11.5px;
   color: var(--text-subtle);
+}
+
+/* P2P WebRTC Direct Modal */
+.peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.peer-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.peer-name-text {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.p2p-modal-card {
+  display: flex;
+  flex-direction: column;
+  max-height: 86dvh;
+}
+.p2p-security-strip {
+  padding: 6px 16px;
+  font-size: 11.5px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.p2p-fail-banner,
+.p2p-invite-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.p2p-fail-banner {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.p2p-invite-banner {
+  background: var(--primary-soft);
+  color: var(--text);
+}
+.p2p-fail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.p2p-body {
+  flex: 1;
+  min-height: 220px;
+  max-height: 46dvh;
+  overflow-y: auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.p2p-messages-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.p2p-msg {
+  max-width: 84%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  align-self: flex-start;
+}
+.p2p-msg.out {
+  align-self: flex-end;
+  background: var(--primary-soft);
+  border-color: rgba(37, 99, 235, 0.28);
+}
+.p2p-msg-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+.p2p-msg-text {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.p2p-transfers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.p2p-transfer-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.p2p-composer {
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 /* Responsive Breakpoints */

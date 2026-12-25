@@ -44,6 +44,12 @@
     lastHostQRUrl: '',
     composerSensitive: false,
     revealedSensitiveIds: new Set(),
+    activeP2PPeerId: '',
+    p2pSensitive: false,
+    p2pRevealedIds: new Set(),
+    p2pUnreadByPeer: {},
+    updateState: null,
+    autoInstallAfterDownload: false,
   };
 
   // ---- Helpers ----
@@ -455,6 +461,7 @@
     if (info.dirPaused) badges.appendChild(el('span', { className: 'badge badge-warn', textContent: '目录已暂停' }));
     if (info.allowDelete && !info.readOnly) badges.appendChild(el('span', { className: 'badge badge-danger', textContent: '允许删除' }));
     if (info.authRequired) badges.appendChild(el('span', { className: 'badge badge-info', textContent: '口令保护' }));
+    if (info.https) badges.appendChild(el('span', { className: 'badge badge-info', textContent: '🔒 HTTPS' }));
 
     $('logout-btn').classList.toggle('hidden', !info.authRequired || !!info.hostMode);
     $('inbox-hint').textContent = info.inboxDir ? `附件存入 ${info.inboxDir}/` : '附件存入根目录';
@@ -621,6 +628,29 @@
       if (data.action === 'about') openAboutModal();
     });
 
+    es.addEventListener('host.update', (ev) => {
+      if (!(state.info && state.info.hostMode)) return;
+      let next = null;
+      try { next = JSON.parse(ev.data || 'null'); } catch { return; }
+      if (!next) return;
+      state.updateState = next;
+      renderUpdateUI();
+      if (state.autoInstallAfterDownload && next.status === 'ready') {
+        state.autoInstallAfterDownload = false;
+        triggerInstallUpdate();
+      } else if (next.status === 'error') {
+        state.autoInstallAfterDownload = false;
+      }
+    });
+
+    es.addEventListener('rtc.signal', (ev) => {
+      let env = null;
+      try { env = JSON.parse(ev.data || 'null'); } catch { return; }
+      if (env && rtcManager) {
+        rtcManager.handleSignal(env);
+      }
+    });
+
     es.onerror = () => {
       dot.className = 'status-dot offline';
       probePausedOnError();
@@ -633,14 +663,250 @@
     const list = $('peers-list');
     const frag = document.createDocumentFragment();
     for (const p of state.peers) {
-      const name = p.id === state.clientId ? `${p.name} (本机)` : p.name;
-      frag.appendChild(el('li', {},
-        el('span', { textContent: name }),
-        el('span', { className: 'peer-ip', textContent: p.ip || '' }),
-      ));
+      const isSelf = p.id === state.clientId;
+      const name = isSelf ? `${p.name} (本机)` : p.name;
+      const row = el('li', { className: 'peer-row' },
+        el('div', { className: 'peer-meta' },
+          el('span', { className: 'peer-name-text', textContent: name }),
+          el('span', { className: 'peer-ip', textContent: p.ip || '' }),
+        ),
+      );
+      if (!isSelf && window.LanBeamRTC) {
+        const unread = state.p2pUnreadByPeer[p.id] || 0;
+        const connected = rtcManager && rtcManager.isConnected(p.id);
+        row.appendChild(el('button', {
+          type: 'button',
+          className: `btn btn-xs ${connected ? 'btn-primary' : 'btn-secondary'}`,
+          textContent: unread > 0 ? `⚡ 直连 (${unread})` : (connected ? '🔒 已直连' : '⚡ 直连'),
+          title: '建立 WebRTC 端到端加密直连（私聊 / 独立传文件，不经过服务端）',
+          onClick: (ev) => {
+            ev.stopPropagation();
+            $('peers-popover').classList.add('hidden');
+            openP2PModal(p.id, p.name, p.ip, !connected && (!rtcManager.getSession(p.id) || rtcManager.getSession(p.id).status === 'idle' || rtcManager.getSession(p.id).status === 'closed'));
+          },
+        }));
+      }
+      frag.appendChild(row);
     }
     list.innerHTML = '';
     list.appendChild(frag);
+  }
+
+  // ---- WebRTC P2P Direct Manager ----
+  const rtcManager = (window.LanBeamRTC && typeof window.LanBeamRTC.createRTCManager === 'function')
+    ? window.LanBeamRTC.createRTCManager({
+      getClientId: () => state.clientId,
+      getDeviceName: () => state.deviceName,
+      computeFingerprint: (file) => computeFileFingerprint(file),
+      sendSignal: (body) => apiFetch('/api/rtc/signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      onStateChange: (s) => {
+        if (state.activeP2PPeerId === s.peerId) renderP2PModal();
+        renderPeers(state.peers);
+      },
+      onInvite: (s) => {
+        state.p2pUnreadByPeer[s.peerId] = (state.p2pUnreadByPeer[s.peerId] || 0) + 1;
+        renderPeers(state.peers);
+        if (state.activeP2PPeerId !== s.peerId || $('p2p-modal').classList.contains('hidden')) {
+          toast(`「${s.peerName}」请求点对点加密直连`, 'success');
+          openP2PModal(s.peerId, s.peerName, s.peerIP, false);
+        } else {
+          renderP2PModal();
+        }
+      },
+      onChatMessage: (s, msg) => {
+        if (msg.direction === 'in' && (state.activeP2PPeerId !== s.peerId || $('p2p-modal').classList.contains('hidden'))) {
+          state.p2pUnreadByPeer[s.peerId] = (state.p2pUnreadByPeer[s.peerId] || 0) + 1;
+          renderPeers(state.peers);
+          toast(`收到 ${s.peerName} 的点对点私聊`, 'success');
+        }
+        if (state.activeP2PPeerId === s.peerId) renderP2PModal();
+      },
+      onFileOffer: (s, t) => {
+        if (state.activeP2PPeerId !== s.peerId || $('p2p-modal').classList.contains('hidden')) {
+          state.p2pUnreadByPeer[s.peerId] = (state.p2pUnreadByPeer[s.peerId] || 0) + 1;
+          renderPeers(state.peers);
+          toast(`${s.peerName} 向你直传文件「${t.name}」`, 'success');
+          openP2PModal(s.peerId, s.peerName, s.peerIP, false);
+        } else {
+          renderP2PModal();
+        }
+      },
+      onTransferUpdate: (s) => {
+        if (state.activeP2PPeerId === s.peerId) renderP2PModal();
+      },
+      onFailed: (s, msg) => {
+        toast(msg, 'warning');
+        if (state.activeP2PPeerId === s.peerId) renderP2PModal();
+      },
+    })
+    : null;
+
+  function setP2PSensitive(active) {
+    state.p2pSensitive = !!active;
+    const btn = $('p2p-toggle-sensitive');
+    if (!btn) return;
+    btn.classList.toggle('active', state.p2pSensitive);
+    btn.setAttribute('aria-pressed', state.p2pSensitive ? 'true' : 'false');
+  }
+
+  function openP2PModal(peerId, peerName, peerIP, autoConnect = false) {
+    if (!rtcManager) {
+      toast('当前浏览器不支持 WebRTC', 'error');
+      return;
+    }
+    state.activeP2PPeerId = peerId;
+    state.p2pUnreadByPeer[peerId] = 0;
+    renderPeers(state.peers);
+    $('p2p-modal-title').textContent = `点对点加密直连 · ${peerName || '对端设备'}`;
+    $('p2p-modal').classList.remove('hidden');
+    if (autoConnect) {
+      rtcManager.connect(peerId, peerName, peerIP);
+    }
+    renderP2PModal();
+  }
+
+  function renderP2PModal() {
+    if (!rtcManager || !state.activeP2PPeerId) return;
+    const peerId = state.activeP2PPeerId;
+    const s = rtcManager.getSession(peerId);
+    const status = s ? s.status : 'idle';
+    const badge = $('p2p-status-badge');
+    const labels = {
+      idle: ['未连接', 'badge-info'],
+      inviting: [s && s.role === 'callee' ? '待接受邀请' : '等待对方接受...', 'badge-warn'],
+      connecting: ['正在建立 DTLS 加密直连...', 'badge-warn'],
+      connected: ['🔒 DTLS 已加密直连', 'badge-info'],
+      failed: ['直连失败', 'badge-danger'],
+      closed: ['已断开', 'badge-warn'],
+    };
+    const [txt, cls] = labels[status] || labels.idle;
+    badge.textContent = txt;
+    badge.className = `badge ${cls}`;
+
+    $('p2p-connect-btn').classList.toggle('hidden', status === 'connected' || status === 'connecting' || status === 'inviting');
+    $('p2p-disconnect-btn').classList.toggle('hidden', !(status === 'connected' || status === 'connecting' || status === 'inviting'));
+    $('p2p-fail-banner').classList.toggle('hidden', status !== 'failed');
+    if (status === 'failed' && s && s.error) $('p2p-fail-text').textContent = s.error;
+    $('p2p-invite-banner').classList.toggle('hidden', !(status === 'inviting' && s && s.role === 'callee'));
+    if (s && s.role === 'callee' && status === 'inviting') {
+      $('p2p-invite-text').textContent = `「${s.peerName}」请求建立点对点加密直连`;
+    }
+
+    const canSend = status === 'connected';
+    $('p2p-send-btn').disabled = !canSend;
+    $('p2p-pick-file-btn').disabled = !canSend;
+
+    const messages = s ? s.messages : [];
+    const transfers = s ? Array.from(s.transfers.values()).reverse() : [];
+    $('p2p-empty').classList.toggle('hidden', messages.length > 0 || transfers.length > 0);
+
+    const msgList = $('p2p-messages-list');
+    msgList.innerHTML = '';
+    for (const msg of messages) {
+      const sec = analyzeMessageText(msg);
+      const isSens = !!sec.sensitive;
+      const revealed = isSens && state.p2pRevealedIds.has(msg.id);
+      const pNode = el('p', { className: `p2p-msg-text ${isSens && !revealed ? 'msg-text-masked' : ''}` });
+      if (isSens && !revealed) pNode.textContent = sec.maskedText;
+      else pNode.appendChild(buildLinkifiedNodes(msg.text));
+
+      const actWrap = el('span', { className: 'msg-actions' });
+      if (isSens) {
+        actWrap.appendChild(el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-ghost',
+          textContent: revealed ? '隐藏' : '显示',
+          onClick: () => {
+            if (state.p2pRevealedIds.has(msg.id)) state.p2pRevealedIds.delete(msg.id);
+            else state.p2pRevealedIds.add(msg.id);
+            renderP2PModal();
+          },
+        }));
+      }
+      actWrap.appendChild(el('button', {
+        type: 'button',
+        className: 'btn btn-xs btn-ghost',
+        textContent: '复制',
+        onClick: () => copyText(msg.text, isSens ? '已复制完整原文' : '已复制'),
+      }));
+
+      msgList.appendChild(el('div', { className: `p2p-msg ${msg.direction === 'out' ? 'out' : 'in'}` },
+        el('div', { className: 'p2p-msg-meta' },
+          el('span', { textContent: `${msg.direction === 'out' ? '我' : msg.sender} · ${formatTime(msg.createdAt)}` }),
+          actWrap,
+        ),
+        pNode,
+      ));
+    }
+
+    const trList = $('p2p-transfers-list');
+    trList.innerHTML = '';
+    for (const t of transfers) {
+      const pct = t.size > 0 ? Math.min(100, Math.round((t.loadedBytes / t.size) * 100)) : (t.status === 'done' ? 100 : 0);
+      const modeTag = t.storageMode === 'fsa' ? '直写磁盘' : (t.storageMode === 'opfs' ? 'OPFS暂存' : (t.storageMode === 'memory' ? '内存兜底' : 'P2P'));
+      let statText = '';
+      if (t.status === 'offered') statText = t.resumeHint > 0 ? `可从 ${formatBytes(t.resumeHint)} 断点续传` : '等待接受接收';
+      else if (t.status === 'offering') statText = '等待对方接收...';
+      else if (t.status === 'sending' || t.status === 'receiving') statText = `${modeTag} · ${pct}%${t.speed > 0 ? ' · ' + formatBytes(t.speed) + '/s' : ''}`;
+      else if (t.status === 'paused') statText = `已暂停 (${pct}%)`;
+      else if (t.status === 'done') statText = `已完成 · ${modeTag}`;
+      else if (t.status === 'canceled') statText = '已取消';
+      else statText = t.error || '传输失败';
+
+      const ctrls = el('div', { className: 'transfer-ctrl-group' });
+      if (t.status === 'offered' && t.direction === 'recv') {
+        ctrls.appendChild(el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-primary',
+          textContent: t.resumeHint > 0 ? '续传接收' : '接受并保存',
+          onClick: () => rtcManager.acceptFile(peerId, t.id),
+        }));
+      }
+      if (t.status === 'sending' || t.status === 'receiving') {
+        ctrls.appendChild(el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-ghost',
+          textContent: '暂停',
+          onClick: () => rtcManager.pauseTransfer(peerId, t.id),
+        }));
+      }
+      if (t.status === 'paused') {
+        ctrls.appendChild(el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-primary',
+          textContent: '继续',
+          onClick: () => rtcManager.resumeTransfer(peerId, t.id),
+        }));
+      }
+      if (t.status !== 'done' && t.status !== 'canceled' && t.status !== 'error') {
+        ctrls.appendChild(el('button', {
+          type: 'button',
+          className: 'btn btn-xs btn-ghost',
+          textContent: '取消',
+          onClick: () => rtcManager.cancelTransfer(peerId, t.id),
+        }));
+      }
+
+      trList.appendChild(el('div', { className: 'p2p-transfer-card' },
+        el('div', { className: 'transfer-row' },
+          el('span', { className: 'transfer-name', textContent: `${t.direction === 'send' ? '↑ ' : '↓ '}${t.name} (${formatBytes(t.size)})` }),
+          ctrls,
+        ),
+        el('div', { className: 'progress-track' },
+          el('div', {
+            className: `progress-fill ${t.status === 'done' ? 'done' : ''} ${t.status === 'paused' ? 'paused' : ''} ${t.status === 'error' || t.status === 'canceled' ? 'error' : ''}`,
+            style: `width:${pct}%`,
+          }),
+        ),
+        el('div', { className: 'transfer-stats', textContent: statText + (t.warning ? ` · ⚠ ${t.warning}` : '') }),
+      ));
+    }
+    const body = $('p2p-body');
+    body.scrollTop = body.scrollHeight;
   }
 
   function updateTabBadges() {
@@ -1248,6 +1514,108 @@
   }
 
   // ---- Transfer Queue & Streaming Uploads ----
+  const DEFAULT_RESUMABLE_THRESHOLD = 8 * 1024 * 1024;
+  function getResumableThreshold() {
+    const custom = window.__LANBEAM_RESUMABLE_THRESHOLD__;
+    return (Number.isFinite(custom) && custom >= 0) ? custom : DEFAULT_RESUMABLE_THRESHOLD;
+  }
+
+  function pickResumableChunkSize(size) {
+    const custom = window.__LANBEAM_RESUMABLE_CHUNK_SIZE__;
+    if (Number.isFinite(custom) && custom >= 256 * 1024) return Math.min(32 * 1024 * 1024, Math.floor(custom));
+    if (size < 64 * 1024 * 1024) return 4 * 1024 * 1024;
+    if (size <= 512 * 1024 * 1024) return 8 * 1024 * 1024;
+    return 16 * 1024 * 1024;
+  }
+
+  function fnv1aHex32(bytes, seed) {
+    let h = seed >>> 0;
+    for (let i = 0; i < bytes.length; i++) {
+      h ^= bytes[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
+  }
+
+  async function computeFileFingerprint(file) {
+    const sampleSize = 64 * 1024;
+    const chunks = [];
+    const encoder = new TextEncoder();
+    chunks.push(encoder.encode(`${file.name}|${file.size}|${file.lastModified || 0}|`));
+
+    if (file.size <= sampleSize * 3) {
+      chunks.push(new Uint8Array(await file.arrayBuffer()));
+    } else {
+      const mid = Math.floor(file.size / 2) - Math.floor(sampleSize / 2);
+      const parts = await Promise.all([
+        file.slice(0, sampleSize).arrayBuffer(),
+        file.slice(mid, mid + sampleSize).arrayBuffer(),
+        file.slice(file.size - sampleSize, file.size).arrayBuffer(),
+      ]);
+      parts.forEach((p) => chunks.push(new Uint8Array(p)));
+    }
+
+    let totalLen = 0;
+    for (const c of chunks) totalLen += c.length;
+    const merged = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const c of chunks) {
+      merged.set(c, pos);
+      pos += c.length;
+    }
+
+    if (window.crypto && window.crypto.subtle && window.isSecureContext) {
+      try {
+        const digest = await window.crypto.subtle.digest('SHA-256', merged);
+        return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+      } catch {}
+    }
+    // Deterministic 128-bit fallback for HTTP LAN contexts without SubtleCrypto.
+    const h1 = fnv1aHex32(merged, 0x811c9dc5);
+    const h2 = fnv1aHex32(merged, 0x01000193);
+    const h3 = fnv1aHex32(merged.subarray().reverse(), 0x9e3779b9);
+    const h4 = fnv1aHex32(merged, (file.size ^ 0x85ebca6b) >>> 0);
+    return `fnv-${h1}${h2}${h3}${h4}`;
+  }
+
+  function mergeRangesJS(ranges) {
+    if (!Array.isArray(ranges) || ranges.length === 0) return [];
+    const sorted = ranges
+      .filter((r) => r && Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+      .sort((a, b) => (a.start !== b.start ? a.start - b.start : a.end - b.end));
+    if (!sorted.length) return [];
+    const out = [{ start: sorted[0].start, end: sorted[0].end }];
+    for (let i = 1; i < sorted.length; i++) {
+      const cur = sorted[i];
+      const last = out[out.length - 1];
+      if (cur.start <= last.end) {
+        if (cur.end > last.end) last.end = cur.end;
+      } else {
+        out.push({ start: cur.start, end: cur.end });
+      }
+    }
+    return out;
+  }
+
+  function missingChunks(totalSize, chunkSize, ranges) {
+    const merged = mergeRangesJS(ranges);
+    const gaps = [];
+    let cursor = 0;
+    for (const r of merged) {
+      if (r.start > cursor) gaps.push({ start: cursor, end: r.start });
+      if (r.end > cursor) cursor = r.end;
+    }
+    if (cursor < totalSize) gaps.push({ start: cursor, end: totalSize });
+
+    const chunks = [];
+    for (const g of gaps) {
+      for (let off = g.start; off < g.end; off += chunkSize) {
+        chunks.push({ start: off, end: Math.min(off + chunkSize, g.end) });
+      }
+    }
+    return chunks;
+  }
+
   function addTransfer(name, totalBytes, totalFiles = 1) {
     const task = {
       id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
@@ -1257,8 +1625,14 @@
       totalFiles,
       doneFiles: 0,
       speed: 0,
-      status: 'uploading', // uploading | done | error | canceled
+      status: 'uploading', // uploading | paused | done | error | canceled
       error: '',
+      resumable: false,
+      uploadId: '',
+      fileRef: null,
+      target: '',
+      dir: '',
+      fingerprint: '',
       xhrs: new Set(),
       startTime: Date.now(),
       lastTime: Date.now(),
@@ -1312,7 +1686,10 @@
       if (t.status === 'uploading') {
         const prefix = t.totalFiles > 1 ? `${t.doneFiles}/${t.totalFiles} · ` : '';
         const spd = t.speed > 0 ? ` · ${formatBytes(t.speed)}/s` : '';
-        statText = `${prefix}${pct}%${spd}`;
+        const resTag = t.resumable ? '断点 · ' : '';
+        statText = `${resTag}${prefix}${pct}%${spd}`;
+      } else if (t.status === 'paused') {
+        statText = `已暂停 (${pct}%)`;
       } else if (t.status === 'done') {
         statText = '已完成';
       } else if (t.status === 'canceled') {
@@ -1321,33 +1698,58 @@
         statText = t.error || '失败';
       }
 
-      const rightCtrl = t.status === 'uploading'
-        ? el('button', {
+      let rightCtrl;
+      if (t.status === 'uploading') {
+        rightCtrl = el('div', { className: 'transfer-ctrl-group' },
+          t.resumable ? el('button', {
+            className: 'btn btn-xs btn-ghost',
+            textContent: '暂停',
+            onClick: () => pauseTransfer(t),
+          }) : null,
+          el('button', {
             className: 'btn btn-xs btn-ghost',
             textContent: '取消',
             onClick: () => cancelTransfer(t),
-          })
-        : el('span', { className: 'transfer-stats', textContent: statText });
+          }),
+        );
+      } else if (t.status === 'paused' && t.resumable && t.fileRef) {
+        rightCtrl = el('div', { className: 'transfer-ctrl-group' },
+          el('button', {
+            className: 'btn btn-xs btn-primary',
+            textContent: '继续',
+            onClick: () => resumeTransfer(t),
+          }),
+          el('button', {
+            className: 'btn btn-xs btn-ghost',
+            textContent: '取消',
+            onClick: () => cancelTransfer(t),
+          }),
+        );
+      } else {
+        rightCtrl = el('span', { className: 'transfer-stats', textContent: statText });
+      }
 
-      const item = el('div', { className: 'transfer-item' },
+      const item = el('div', { className: 'transfer-item', 'data-task-id': t.id },
         el('div', { className: 'transfer-row' },
           el('span', { className: 'transfer-name', textContent: t.name, title: t.name }),
           rightCtrl,
         ),
         el('div', { className: 'progress-track' },
           el('div', {
-            className: `progress-fill ${t.status === 'done' ? 'done' : ''} ${t.status === 'error' || t.status === 'canceled' ? 'error' : ''}`,
+            className: `progress-fill ${t.status === 'done' ? 'done' : ''} ${t.status === 'paused' ? 'paused' : ''} ${t.status === 'error' || t.status === 'canceled' ? 'error' : ''}`,
             style: `width:${pct}%`,
           }),
         ),
-        t.status === 'uploading' ? el('div', { className: 'transfer-stats', textContent: statText }) : null,
+        (t.status === 'uploading' || t.status === 'paused') ? el('div', { className: 'transfer-stats', textContent: statText }) : null,
       );
       list.appendChild(item);
     }
   }
 
-  function cancelTransfer(task) {
-    task.status = 'canceled';
+  function pauseTransfer(task) {
+    if (!task.resumable || task.status !== 'uploading') return;
+    task.status = 'paused';
+    task.speed = 0;
     for (const xhr of task.xhrs) {
       try { xhr.abort(); } catch {}
     }
@@ -1355,12 +1757,31 @@
     renderTransfers();
   }
 
-  function putRawFile(url, file, task, onProgress) {
+  function resumeTransfer(task) {
+    if (!task.resumable || !task.fileRef || task.status === 'uploading') return;
+    uploadResumableFile(task.fileRef, task.target, task.dir, task);
+  }
+
+  function cancelTransfer(task) {
+    task.status = 'canceled';
+    task.speed = 0;
+    for (const xhr of task.xhrs) {
+      try { xhr.abort(); } catch {}
+    }
+    task.xhrs.clear();
+    if (task.resumable && task.uploadId) {
+      fetch(`/api/upload/resumable/${encodeURIComponent(task.uploadId)}`, { method: 'DELETE' }).catch(() => {});
+      task.uploadId = '';
+    }
+    renderTransfers();
+  }
+
+  function putRawFile(url, body, task, onProgress, contentType) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       task.xhrs.add(xhr);
       xhr.open('PUT', url, true);
-      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.setRequestHeader('Content-Type', contentType || (body && body.type) || 'application/octet-stream');
 
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable) onProgress(ev.loaded);
@@ -1379,19 +1800,163 @@
             showPausedScreen(parsed.error);
           }
           const msg = (parsed && parsed.error) ? parsed.error : `HTTP ${xhr.status}`;
-          reject(new Error(msg));
+          const err = new Error(msg);
+          err.status = xhr.status;
+          reject(err);
         }
       };
       xhr.onerror = () => {
         task.xhrs.delete(xhr);
-        reject(new Error('网络中断'));
+        const err = new Error('网络中断');
+        err.transient = true;
+        reject(err);
       };
       xhr.onabort = () => {
         task.xhrs.delete(xhr);
-        reject(new Error('已取消'));
+        const err = new Error('已中断');
+        err.aborted = true;
+        reject(err);
       };
-      xhr.send(file);
+      xhr.send(body);
     });
+  }
+
+  async function uploadResumableFile(file, target, dir, existingTask = null) {
+    const task = existingTask || addTransfer(file.name, file.size, 1);
+    task.resumable = true;
+    task.fileRef = file;
+    task.target = target;
+    task.dir = dir || '';
+    task.status = 'uploading';
+    task.error = '';
+    task.lastTime = Date.now();
+    task.lastLoaded = task.loadedBytes || 0;
+    renderTransfers();
+
+    try {
+      const fingerprint = task.fingerprint || await computeFileFingerprint(file);
+      task.fingerprint = fingerprint;
+      const chunkSize = pickResumableChunkSize(file.size);
+
+      const initRes = await apiFetch('/api/upload/resumable/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: file.name,
+          size: file.size,
+          chunkSize,
+          fingerprint,
+          target,
+          dir: dir || '',
+          sender: state.deviceName,
+          announce: target === 'stream',
+        }),
+      });
+      if (task.status !== 'uploading') return;
+
+      task.uploadId = initRes.uploadId;
+      let serverRanges = initRes.ranges || [];
+      let baseUploaded = initRes.uploadedBytes || 0;
+      const effectiveChunkSize = initRes.chunkSize || chunkSize;
+
+      if (initRes.resumed && baseUploaded > 0 && file.size > 0) {
+        const pct = Math.min(99, Math.round((baseUploaded / file.size) * 100));
+        toast(`已从断点 ${pct}% 续传「${file.name}」`, 'success');
+      }
+      task.loadedBytes = baseUploaded;
+      task.lastLoaded = baseUploaded;
+      renderTransfers();
+
+      const maxRetries = 3;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (task.status !== 'uploading') return;
+        const queue = missingChunks(file.size, effectiveChunkSize, serverRanges);
+        if (queue.length === 0) break;
+
+        const inflightLoaded = new Map();
+        const updateAggregate = () => {
+          let extra = 0;
+          for (const v of inflightLoaded.values()) extra += v;
+          updateTaskSpeed(task, Math.min(file.size, baseUploaded + extra));
+        };
+
+        let nextIdx = 0;
+        let roundErr = null;
+        const concurrency = Math.min(2, queue.length);
+
+        const worker = async () => {
+          while (task.status === 'uploading' && !roundErr) {
+            const idx = nextIdx++;
+            if (idx >= queue.length) return;
+            const ch = queue[idx];
+            const blob = file.slice(ch.start, ch.end);
+            const url = `/api/upload/resumable/${encodeURIComponent(task.uploadId)}?offset=${ch.start}`;
+            try {
+              const res = await putRawFile(url, blob, task, (loaded) => {
+                inflightLoaded.set(ch.start, loaded);
+                updateAggregate();
+              }, 'application/octet-stream');
+              inflightLoaded.delete(ch.start);
+              if (res && Array.isArray(res.ranges)) {
+                serverRanges = res.ranges;
+                baseUploaded = res.uploadedBytes || baseUploaded;
+              } else {
+                baseUploaded += (ch.end - ch.start);
+              }
+              updateAggregate();
+            } catch (err) {
+              inflightLoaded.delete(ch.start);
+              if (err && err.aborted) return;
+              roundErr = err;
+              return;
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (task.status !== 'uploading') return;
+        if (!roundErr) break;
+
+        if (attempt >= maxRetries || (roundErr.status && roundErr.status >= 400 && roundErr.status < 500 && roundErr.status !== 408 && roundErr.status !== 429)) {
+          throw roundErr;
+        }
+        await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt)));
+        if (task.status !== 'uploading') return;
+        try {
+          const st = await apiFetch(`/api/upload/resumable/${encodeURIComponent(task.uploadId)}`);
+          serverRanges = st.ranges || serverRanges;
+          baseUploaded = st.uploadedBytes || baseUploaded;
+        } catch {}
+      }
+
+      if (task.status !== 'uploading') return;
+
+      await apiFetch(`/api/upload/resumable/${encodeURIComponent(task.uploadId)}/complete`, {
+        method: 'POST',
+      });
+      task.loadedBytes = task.totalBytes;
+      task.doneFiles = 1;
+      task.status = 'done';
+      task.speed = 0;
+      task.uploadId = '';
+      task.fileRef = null;
+      renderTransfers();
+    } catch (err) {
+      if (task.status === 'canceled' || task.status === 'paused') return;
+      if (task.uploadId) {
+        task.status = 'paused';
+        task.speed = 0;
+        task.error = err.message;
+        renderTransfers();
+        toast(`${file.name} 已暂停，点击「继续」可断点续传（${err.message}）`, 'warning');
+      } else {
+        task.status = 'error';
+        task.speed = 0;
+        task.error = err.message;
+        renderTransfers();
+        toast(`${file.name} 上传失败: ${err.message}`, 'error');
+      }
+    }
   }
 
   function updateTaskSpeed(task, totalLoaded) {
@@ -1424,7 +1989,12 @@
     if (!files.length) return;
     const dir = target === 'dir' ? state.currentPath : '';
 
+    const threshold = getResumableThreshold();
     for (const file of files) {
+      if (file.size >= threshold) {
+        await uploadResumableFile(file, target, dir);
+        continue;
+      }
       const task = addTransfer(file.name, file.size, 1);
       const q = new URLSearchParams({
         target,
@@ -1619,8 +2189,9 @@
       const url = sel.value || window.location.origin;
       $('qr-url-input').value = url;
       const pinFlag = (state.info && state.info.authRequired) ? ' -H "X-LanBeam-Pin: <PIN>"' : '';
-      $('curl-upload-cmd').textContent = `curl${pinFlag} -F "file=@app.exe" ${url}/api/upload`;
-      $('curl-msg-cmd').textContent = `curl${pinFlag} -d "你好" ${url}/api/messages`;
+      const tlsFlag = (state.info && state.info.https) ? ' -k' : '';
+      $('curl-upload-cmd').textContent = `curl${tlsFlag}${pinFlag} -F "file=@app.exe" ${url}/api/upload`;
+      $('curl-msg-cmd').textContent = `curl${tlsFlag}${pinFlag} -d "你好" ${url}/api/messages`;
       fetch(`/api/qr?url=${encodeURIComponent(url)}`)
         .then((r) => r.text())
         .then((svg) => { $('qr-svg-wrap').innerHTML = svg; })
@@ -1628,6 +2199,14 @@
     };
     sel.onchange = updateQR;
     updateQR();
+
+    const qrTlsRow = $('qr-tls-row');
+    if (qrTlsRow) {
+      const showTls = !!(state.info && state.info.https);
+      qrTlsRow.classList.toggle('hidden', !showTls);
+      const caLink = $('qr-ca-download-link');
+      if (caLink) caLink.classList.toggle('hidden', !(state.info && state.info.tlsCaAvailable));
+    }
 
     const fwAlert = $('qr-fw-alert');
     fwAlert.innerHTML = '';
@@ -1676,6 +2255,9 @@
       state.info.firewall = st.firewall || {};
       state.info.paused = !!st.paused;
       state.info.dirPaused = !!st.dirPaused;
+      state.info.https = !!st.https;
+      state.info.tlsCaAvailable = !!st.tlsCaAvailable;
+      state.info.tlsFingerprint = st.tlsFingerprint || '';
       applyModeUI(state.info);
     }
 
@@ -1717,6 +2299,13 @@
       pinBox.classList.add('hidden');
     }
 
+    const hostTlsBox = $('host-qr-tls-box');
+    if (hostTlsBox) {
+      hostTlsBox.classList.toggle('hidden', !st.https);
+      const caLink = $('host-qr-ca-link');
+      if (caLink) caLink.classList.toggle('hidden', !st.tlsCaAvailable);
+    }
+
     const urls = (st.urls && st.urls.length > 0) ? st.urls : [{ url: st.primaryUrl || window.location.origin, interface: 'local', virtual: false, primary: true }];
     const sel = $('host-qr-url-select');
     const prevVal = sel.value;
@@ -1755,8 +2344,122 @@
     try {
       const st = await apiFetch('/api/host/status');
       renderHostStatus(st);
+      loadHostUpdateStatus();
     } catch (err) {
       toast('读取宿主机状态失败: ' + err.message, 'error');
+    }
+  }
+
+  async function loadHostUpdateStatus() {
+    if (!(state.info && state.info.hostMode)) return;
+    try {
+      const u = await apiFetch('/api/host/update/status');
+      state.updateState = u;
+      renderUpdateUI();
+    } catch {
+      // Quietly ignore if update status is temporarily unavailable
+    }
+  }
+
+  function renderUpdateUI() {
+    const btn = $('host-update-btn');
+    const txt = $('host-update-btn-text');
+    if (!btn || !txt) return;
+    const isHost = !!(state.info && state.info.hostMode);
+    const u = state.updateState;
+    const activeTransfer = u && (u.status === 'downloading' || u.status === 'verifying' || u.status === 'ready' || u.status === 'installing');
+    const shouldShow = isHost && u && ((u.available && !u.skipped) || activeTransfer);
+    btn.classList.toggle('hidden', !shouldShow);
+    if (shouldShow) {
+      const ver = u.latestVersion ? `v${u.latestVersion}` : '';
+      if (u.status === 'downloading') {
+        const pct = u.totalBytes > 0 ? Math.min(100, Math.round((u.downloadedBytes / u.totalBytes) * 100)) : 0;
+        txt.textContent = `⬇ 下载更新 ${pct}%`;
+      } else if (u.status === 'verifying') {
+        txt.textContent = '🔍 校验安装包...';
+      } else if (u.status === 'ready') {
+        txt.textContent = `✔ 安装 ${ver}`;
+      } else if (u.status === 'installing') {
+        txt.textContent = '⏳ 正在安装...';
+      } else {
+        txt.textContent = `⬆ 新版本 ${ver}`.trim();
+      }
+    }
+
+    const modal = $('host-update-modal');
+    if (!modal || modal.classList.contains('hidden') || !u) return;
+    $('host-update-title').textContent = u.latestVersion ? `发现新版本 v${u.latestVersion}` : '软件更新';
+    $('update-mode-pill').textContent = u.portable ? '绿色便携版' : '安装版';
+    $('update-version-compare').textContent = `v${u.currentVersion || '-'} → v${u.latestVersion || '-'}${u.prerelease ? ' (预发布)' : ''}`;
+    const relLink = $('update-release-link');
+    if (u.releaseUrl) {
+      relLink.href = u.releaseUrl;
+      relLink.classList.remove('hidden');
+    } else {
+      relLink.classList.add('hidden');
+    }
+    $('update-notes').textContent = u.releaseNotes || '暂无更新说明';
+
+    const progBox = $('update-progress-box');
+    const progFill = $('update-progress-fill');
+    const progText = $('update-progress-text');
+    const showProg = u.status === 'downloading' || u.status === 'verifying' || u.status === 'ready' || u.status === 'installing';
+    progBox.classList.toggle('hidden', !showProg);
+    if (showProg) {
+      const pct = u.totalBytes > 0 ? Math.min(100, Math.round((u.downloadedBytes / u.totalBytes) * 100)) : (u.status === 'ready' || u.status === 'installing' ? 100 : 0);
+      progFill.style.width = `${pct}%`;
+      if (u.status === 'downloading') {
+        progText.textContent = `正在下载 ${u.assetName || ''}：${formatBytes(u.downloadedBytes || 0)} / ${formatBytes(u.totalBytes || 0)} (${pct}%)`;
+      } else if (u.status === 'verifying') {
+        progText.textContent = '正在校验官方 SHA256SUMS.txt 哈希...';
+      } else if (u.status === 'ready') {
+        progText.textContent = `校验通过（SHA-256），点击「立即安装」开始${u.portable ? '原地替换并重启' : '安装'}`;
+      } else if (u.status === 'installing') {
+        progText.textContent = u.portable ? '正在退出并替换为新版本...' : '正在启动安装向导...';
+      }
+    }
+
+    const errEl = $('update-error');
+    if (u.status === 'error' && u.error) {
+      errEl.textContent = u.error;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+
+    const actionBtn = $('update-action-btn');
+    const skipBtn = $('update-skip-btn');
+    skipBtn.classList.toggle('hidden', u.status === 'downloading' || u.status === 'verifying' || u.status === 'installing');
+    if (u.status === 'downloading' || u.status === 'verifying' || u.status === 'installing') {
+      actionBtn.disabled = true;
+      actionBtn.textContent = u.status === 'verifying' ? '校验中...' : (u.status === 'installing' ? '正在安装...' : '下载中...');
+    } else if (u.status === 'ready') {
+      actionBtn.disabled = false;
+      actionBtn.textContent = u.portable ? '立即替换并重启' : '立即安装';
+    } else if (!u.canInstall) {
+      actionBtn.disabled = true;
+      actionBtn.textContent = '缺少校验文件';
+    } else {
+      actionBtn.disabled = false;
+      actionBtn.textContent = u.assetSize > 0 ? `下载并安装 (${formatBytes(u.assetSize)})` : '下载并安装';
+    }
+  }
+
+  function openHostUpdateModal() {
+    $('host-update-modal').classList.remove('hidden');
+    renderUpdateUI();
+  }
+
+  async function triggerInstallUpdate() {
+    try {
+      const st = await apiFetch('/api/host/update/install', { method: 'POST' });
+      state.updateState = st;
+      renderUpdateUI();
+      toast('正在启动更新安装...', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+      await loadHostUpdateStatus();
     }
   }
 
@@ -1784,6 +2487,15 @@
     $('hs-tray-idle-auto-pause').checked = idleEnabled;
     $('hs-tray-idle-minutes').value = String(st.trayIdleMinutes || 10);
     $('hs-tray-idle-minutes').disabled = !idleEnabled;
+    $('hs-https').checked = !!st.https;
+    $('hs-tls-cert').value = st.tlsCertFile || '';
+    $('hs-tls-key').value = st.tlsKeyFile || '';
+    const tlsInfoBox = $('hs-tls-info-box');
+    tlsInfoBox.classList.toggle('hidden', !st.https);
+    $('hs-tls-fingerprint').textContent = st.tlsFingerprint || '-';
+    $('hs-tls-ca-download').classList.toggle('hidden', !st.tlsCaAvailable);
+    const autoUpdEl = $('hs-auto-update');
+    if (autoUpdEl) autoUpdEl.checked = st.autoUpdate !== false;
     $('host-settings-modal').classList.remove('hidden');
   }
 
@@ -2108,6 +2820,67 @@
       }
     });
     $('host-access-btn').addEventListener('click', openHostAccessModal);
+    $('host-update-btn').addEventListener('click', openHostUpdateModal);
+    $('update-action-btn').addEventListener('click', async () => {
+      const u = state.updateState;
+      if (!u) return;
+      if (u.status === 'ready') {
+        await triggerInstallUpdate();
+        return;
+      }
+      state.autoInstallAfterDownload = true;
+      try {
+        const st = await apiFetch('/api/host/update/download', { method: 'POST' });
+        state.updateState = st;
+        renderUpdateUI();
+      } catch (err) {
+        state.autoInstallAfterDownload = false;
+        toast(err.message, 'error');
+      }
+    });
+    $('update-skip-btn').addEventListener('click', async () => {
+      const u = state.updateState;
+      try {
+        const st = await apiFetch('/api/host/update/skip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: (u && u.latestVersion) || '' }),
+        });
+        state.updateState = st;
+        $('host-update-modal').classList.add('hidden');
+        renderUpdateUI();
+        toast('已忽略该版本提醒', '');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('about-check-update-btn').addEventListener('click', async () => {
+      if (!(state.info && state.info.hostMode)) {
+        window.open('https://github.com/bailicode/lan-beam/releases', '_blank', 'noopener,noreferrer');
+        return;
+      }
+      const btn = $('about-check-update-btn');
+      btn.disabled = true;
+      btn.textContent = '检查中...';
+      try {
+        const st = await apiFetch('/api/host/update/check', { method: 'POST' });
+        state.updateState = st;
+        renderUpdateUI();
+        if (st.available) {
+          $('about-modal').classList.add('hidden');
+          openHostUpdateModal();
+        } else if (st.status === 'error') {
+          toast(st.error || '检查更新失败', 'error');
+        } else {
+          toast(`当前已是最新版本 (v${st.currentVersion || ''})`, 'success');
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '检查更新';
+      }
+    });
     $('about-btn').addEventListener('click', openAboutModal);
     $('about-copy-info-btn').addEventListener('click', () => {
       const ver = (state.info && state.info.version) ? `v${state.info.version}` : 'v1.1.0';
@@ -2185,6 +2958,10 @@
         persist: $('hs-persist').checked,
         trayIdleAutoPause,
         trayIdleMinutes,
+        https: $('hs-https').checked,
+        tlsCertFile: $('hs-tls-cert').value.trim(),
+        tlsKeyFile: $('hs-tls-key').value.trim(),
+        autoUpdate: $('hs-auto-update').checked,
       };
       try {
         const res = await apiFetch('/api/host/config', {
@@ -2194,9 +2971,17 @@
         });
         setHostSettingsPinVisible(false);
         $('host-settings-modal').classList.add('hidden');
-        if (res.portChanged && res.bootstrapUrl) {
-          toast(`已切换至新端口 ${res.status.port}，正在跳转...`, 'success');
-          setTimeout(() => { window.location.href = res.bootstrapUrl; }, 200);
+        if ((res.portChanged || res.schemeChanged) && res.bootstrapUrl) {
+          const isDesktopWebView = !!(window.chrome && window.chrome.webview);
+          if (res.schemeChanged && isDesktopWebView) {
+            toast(res.status.https ? '已切换至 HTTPS，正在安全重载桌面窗口...' : '已切换至 HTTP，正在重载桌面窗口...', 'success');
+            // Let the native WebView2 shell wait for teardown and recreate with updated SPKI pins
+            // instead of race-redirecting at 250ms; keep a long fallback redirect just in case.
+            setTimeout(() => { window.location.href = res.bootstrapUrl; }, 5000);
+            return;
+          }
+          toast(res.schemeChanged ? `已切换至 ${res.status.https ? 'HTTPS' : 'HTTP'}，正在重新连接...` : `已切换至新端口 ${res.status.port}，正在跳转...`, 'success');
+          setTimeout(() => { window.location.href = res.bootstrapUrl; }, 250);
           return;
         }
         renderHostStatus(res.status);
@@ -2412,8 +3197,64 @@
       renderTransfers();
     });
     $('transfer-clear-done').addEventListener('click', () => {
-      state.transfers = state.transfers.filter((t) => t.status === 'uploading');
+      state.transfers = state.transfers.filter((t) => t.status === 'uploading' || t.status === 'paused');
       renderTransfers();
+    });
+
+    // P2P WebRTC Direct controls
+    $('p2p-connect-btn').addEventListener('click', () => {
+      if (!rtcManager || !state.activeP2PPeerId) return;
+      const p = state.peers.find((item) => item.id === state.activeP2PPeerId) || {};
+      rtcManager.connect(state.activeP2PPeerId, p.name, p.ip);
+    });
+    $('p2p-retry-btn').addEventListener('click', () => {
+      if (!rtcManager || !state.activeP2PPeerId) return;
+      const p = state.peers.find((item) => item.id === state.activeP2PPeerId) || {};
+      rtcManager.connect(state.activeP2PPeerId, p.name, p.ip);
+    });
+    $('p2p-fallback-btn').addEventListener('click', () => {
+      $('p2p-modal').classList.add('hidden');
+      if (isMobileViewport()) switchTab('stream');
+      toast('已切换回公屏实时收发流（经宿主机中转）', '');
+    });
+    $('p2p-disconnect-btn').addEventListener('click', () => {
+      if (rtcManager && state.activeP2PPeerId) rtcManager.disconnect(state.activeP2PPeerId);
+    });
+    $('p2p-accept-btn').addEventListener('click', () => {
+      if (rtcManager && state.activeP2PPeerId) rtcManager.acceptInvite(state.activeP2PPeerId);
+    });
+    $('p2p-reject-btn').addEventListener('click', () => {
+      if (rtcManager && state.activeP2PPeerId) rtcManager.rejectInvite(state.activeP2PPeerId);
+    });
+    $('p2p-toggle-sensitive').addEventListener('click', () => setP2PSensitive(!state.p2pSensitive));
+    const sendP2PChat = () => {
+      if (!rtcManager || !state.activeP2PPeerId) return;
+      const input = $('p2p-msg-input');
+      const text = input.value;
+      if (!text.trim()) return;
+      if (!rtcManager.sendChat(state.activeP2PPeerId, text, state.p2pSensitive)) {
+        toast('点对点直连尚未就绪', 'warning');
+        return;
+      }
+      input.value = '';
+      setP2PSensitive(false);
+    };
+    $('p2p-send-btn').addEventListener('click', sendP2PChat);
+    let isP2PComposing = false;
+    $('p2p-msg-input').addEventListener('compositionstart', () => { isP2PComposing = true; });
+    $('p2p-msg-input').addEventListener('compositionend', () => { isP2PComposing = false; });
+    $('p2p-msg-input').addEventListener('keydown', (ev) => {
+      if (shouldSendOnKeydown(ev, isP2PComposing)) {
+        ev.preventDefault();
+        sendP2PChat();
+      }
+    });
+    $('p2p-pick-file-btn').addEventListener('click', () => $('input-p2p-file').click());
+    $('input-p2p-file').addEventListener('change', (ev) => {
+      const files = Array.from(ev.target.files || []);
+      ev.target.value = '';
+      if (!rtcManager || !state.activeP2PPeerId || !files.length) return;
+      files.forEach((f) => rtcManager.sendFile(state.activeP2PPeerId, f));
     });
 
     // Preview Modal controls
@@ -2465,6 +3306,10 @@
         } else if (!$('host-settings-modal').classList.contains('hidden')) {
           setHostSettingsPinVisible(false);
           $('host-settings-modal').classList.add('hidden');
+        } else if (!$('host-update-modal').classList.contains('hidden')) {
+          $('host-update-modal').classList.add('hidden');
+        } else if (!$('p2p-modal').classList.contains('hidden')) {
+          $('p2p-modal').classList.add('hidden');
         }
       }
     });

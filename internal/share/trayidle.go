@@ -21,7 +21,7 @@ func isTrackableActivityRequest(r *http.Request) bool {
 		return false
 	}
 	switch p {
-	case "/api/events", "/api/info", "/api/host/status":
+	case "/api/events", "/api/info", "/api/host/status", "/api/host/update/status":
 		return false
 	}
 	if strings.HasPrefix(p, "/api/host/") {
@@ -87,6 +87,12 @@ func (m *Manager) rescheduleIdleTimerLocked() {
 	m.armIdleTimerLocked(rem)
 }
 
+func (m *Manager) activitySnapshot() (inFlight int, lastActivity time.Time, inTray bool, paused bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.inFlightActivity, m.lastActivity, m.inTray, m.paused
+}
+
 // SetInTray notifies the manager whether the desktop window is currently hidden in the system tray.
 // Entering the tray resets the idle countdown; opening the main window cancels it without unpausing.
 func (m *Manager) SetInTray(inTray bool) {
@@ -108,6 +114,13 @@ func (m *Manager) SetInTray(inTray bool) {
 func (m *Manager) SetAutoPausedHook(fn func(idleMinutes int)) {
 	m.mu.Lock()
 	m.actions.OnAutoPaused = fn
+	m.mu.Unlock()
+}
+
+// SetStatusChangedHook sets or clears the callback invoked when host status changes.
+func (m *Manager) SetStatusChangedHook(fn func(status HostStatus)) {
+	m.mu.Lock()
+	m.actions.OnStatusChanged = fn
 	m.mu.Unlock()
 }
 

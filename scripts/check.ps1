@@ -20,6 +20,8 @@ $node = Get-Command node -ErrorAction SilentlyContinue
 if ($node) {
     & $node.Source --check "internal/share/web/sensitive.js"
     if ($LASTEXITCODE -ne 0) { throw "frontend sensitive.js syntax check failed" }
+    & $node.Source --check "internal/share/web/webrtc.js"
+    if ($LASTEXITCODE -ne 0) { throw "frontend webrtc.js syntax check failed" }
     & $node.Source --check "internal/share/web/app.js"
     if ($LASTEXITCODE -ne 0) { throw "frontend JS syntax check failed" }
 } else {

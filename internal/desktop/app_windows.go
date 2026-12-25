@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/bailicode/lan-beam/internal/share"
@@ -25,26 +27,30 @@ const (
 	trayWindowClass = "LANBeamTrayWindowClass"
 	mainWindowClass = "LANBeamMainWindowClass"
 
-	wmDestroy      = 0x0002
-	wmMove         = 0x0003
-	wmSize         = 0x0005
-	wmActivate     = 0x0006
-	wmClose        = 0x0010
-	wmGetMinMax    = 0x0024
-	wmCommand      = 0x0111
-	wmTimer        = 0x0113
-	wmNull         = 0x0000
-	wmSetIcon      = 0x0080
-	wmLButtonUp    = 0x0202
-	wmLBtnDblClk   = 0x0203
-	wmRButtonUp    = 0x0205
-	wmExitSizeMove = 0x0232
-	wmApp          = 0x8000
-	wmAppTrayIcon  = wmApp + 1
-	wmAppActivate  = wmApp + 2
-	wmAppReload    = wmApp + 3
-	wmAppQuit      = wmApp + 4
-	wmAppAutoPause = wmApp + 5
+	wmDestroy                  = 0x0002
+	wmMove                     = 0x0003
+	wmSize                     = 0x0005
+	wmActivate                 = 0x0006
+	wmClose                    = 0x0010
+	wmGetMinMax                = 0x0024
+	wmCommand                  = 0x0111
+	wmTimer                    = 0x0113
+	wmNull                     = 0x0000
+	wmSetIcon                  = 0x0080
+	wmLButtonUp                = 0x0202
+	wmLBtnDblClk               = 0x0203
+	wmRButtonUp                = 0x0205
+	wmExitSizeMove             = 0x0232
+	wmApp                      = 0x8000
+	wmAppTrayIcon              = wmApp + 1
+	wmAppActivate              = wmApp + 2
+	wmAppReload                = wmApp + 3
+	wmAppQuit                  = wmApp + 4
+	wmAppAutoPause             = wmApp + 5
+	wmAppRecreateWebView       = wmApp + 6
+	wmAppFinishRecreateWebView = wmApp + 7
+
+	webViewExitWaitTimeout = 4 * time.Second
 
 	iconSmall = 0
 	iconBig   = 1
@@ -239,6 +245,15 @@ type winDesktopApp struct {
 	wvBrowserPID      uint32
 	windowMinimized   bool
 	lowMemActive      bool
+	tlsStateMu        sync.Mutex
+	lastHTTPS         bool
+	lastSPKIKey       string
+	prevBrowserPID    uint32
+	recreateGen       uint64
+	restartRequested  bool
+	restartArgs       []string
+	beforeRestart     func()
+	fatalRestartOnce  sync.Once
 }
 
 func getSystemIconSize(metric uintptr, fallback int) int {
@@ -520,6 +535,92 @@ func (a *winDesktopApp) openAboutWindow() {
 	a.showMainWindowURL(base)
 }
 
+func (a *winDesktopApp) webViewDataPath() string {
+	if customDir := strings.TrimSpace(os.Getenv("LANBEAM_WEBVIEW_DATA_DIR")); customDir != "" {
+		return customDir
+	}
+	if appDir := strings.TrimSpace(a.webviewDataDir); appDir != "" {
+		return appDir
+	}
+	cacheBase, err := os.UserCacheDir()
+	if err != nil || cacheBase == "" {
+		cacheBase = os.TempDir()
+	}
+	return filepath.Join(cacheBase, "LanBeam", "WebView2")
+}
+
+func (a *winDesktopApp) recordTLSState(https bool, spkiKey string) {
+	a.tlsStateMu.Lock()
+	a.lastHTTPS = https
+	a.lastSPKIKey = spkiKey
+	a.tlsStateMu.Unlock()
+}
+
+func (a *winDesktopApp) matchesTLSState(https bool, spkiKey string) bool {
+	a.tlsStateMu.Lock()
+	defer a.tlsStateMu.Unlock()
+	return a.lastHTTPS == https && a.lastSPKIKey == spkiKey
+}
+
+func (a *winDesktopApp) requestRestart() {
+	a.restartRequested = true
+	a.quit()
+}
+
+func (a *winDesktopApp) handleFatalWebViewError(cbErr error) {
+	log.Printf("[desktop] webview2 error: %v", cbErr)
+	if a.quitting || a.beforeRestart == nil {
+		return
+	}
+	// go-webview2 invokes os.Exit(1) immediately after returning from globalErrorCallback.
+	// Release port/mutex and spawn a clean relaunch first so the app never silently disappears.
+	a.fatalRestartOnce.Do(func() {
+		a.quitting = true
+		a.removeTrayIcon()
+		a.beforeRestart()
+		if err := RelaunchSelf(a.restartArgs, true); err != nil {
+			log.Printf("[desktop] auto-restart failed: %v", err)
+		}
+		os.Exit(1)
+	})
+}
+
+func (a *winDesktopApp) embedWebViewIntoMainWindow(hwnd uintptr, targetURL string) bool {
+	cr := edge.NewChromium()
+	cr.DataPath = a.webViewDataPath()
+	spkiHashes := a.mgr.ActiveTLSSPKIHashes()
+	a.recordTLSState(a.mgr.IsHTTPS(), strings.Join(spkiHashes, ","))
+	cr.AdditionalBrowserArgs = webView2BrowserArgsWithSPKI(spkiHashes)
+	cr.SetErrorCallback(a.handleFatalWebViewError)
+	cr.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
+		if a.mainHwnd == hwnd {
+			procSetTimer.Call(hwnd, timerIDPostTrim, 2500, 0)
+		}
+	}
+	a.chromium = cr
+
+	if !cr.Embed(hwnd) {
+		a.destroyMainWindow(false)
+		_ = share.OpenBrowser(a.mgr.HostLocalURL())
+		return false
+	}
+
+	if a.quitting || a.mainHwnd != hwnd {
+		a.destroyChromiumOnly(cr)
+		return false
+	}
+
+	a.webviewReady = true
+	a.mgr.SetInTray(false)
+	a.wvBrowserPID = getWebViewBrowserPID(cr)
+	_ = cr.AllowExternalDrag(true)
+	configureWebViewLowMemSettings(cr)
+	cr.Resize()
+	_ = cr.Show()
+	cr.Navigate(targetURL)
+	return true
+}
+
 func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 	if a.mainHwnd != 0 {
 		a.mgr.SetInTray(false)
@@ -538,6 +639,17 @@ func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 		_ = share.OpenBrowser(a.mgr.HostLocalURL())
 		a.showBalloon(a.appTitle, defaultWebView2FallbackNote)
 		return
+	}
+
+	// If a previous WebView2 browser process is still exiting (e.g. close then immediate reopen
+	// with changed SPKI args), wait before creating a new environment on the same DataPath.
+	if a.prevBrowserPID != 0 {
+		if !waitProcessExit(a.prevBrowserPID, webViewExitWaitTimeout) {
+			log.Printf("[desktop] previous WebView2 browser process %d did not exit within %v; requesting graceful self-restart", a.prevBrowserPID, webViewExitWaitTimeout)
+			a.requestRestart()
+			return
+		}
+		a.prevBrowserPID = 0
 	}
 
 	dpi := getSystemDPI()
@@ -584,49 +696,9 @@ func (a *winDesktopApp) showMainWindowURL(targetURL string) {
 	procUpdateWindow.Call(hwnd)
 	a.windowReady = true
 
-	cr := edge.NewChromium()
-	if customDir := strings.TrimSpace(os.Getenv("LANBEAM_WEBVIEW_DATA_DIR")); customDir != "" {
-		cr.DataPath = customDir
-	} else if appDir := strings.TrimSpace(a.webviewDataDir); appDir != "" {
-		cr.DataPath = appDir
-	} else {
-		cacheBase, err := os.UserCacheDir()
-		if err != nil || cacheBase == "" {
-			cacheBase = os.TempDir()
-		}
-		cr.DataPath = filepath.Join(cacheBase, "LanBeam", "WebView2")
+	if a.embedWebViewIntoMainWindow(hwnd, targetURL) {
+		procSetForegroundWindow.Call(hwnd)
 	}
-	cr.AdditionalBrowserArgs = webView2BrowserArgs()
-	cr.SetErrorCallback(func(cbErr error) {
-		log.Printf("[desktop] webview2 error: %v", cbErr)
-	})
-	cr.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
-		if a.mainHwnd == hwnd {
-			procSetTimer.Call(hwnd, timerIDPostTrim, 2500, 0)
-		}
-	}
-	a.chromium = cr
-
-	if !cr.Embed(hwnd) {
-		a.destroyMainWindow(false)
-		_ = share.OpenBrowser(a.mgr.HostLocalURL())
-		return
-	}
-
-	if a.quitting || a.mainHwnd != hwnd {
-		a.destroyChromiumOnly(cr)
-		return
-	}
-
-	a.webviewReady = true
-	a.mgr.SetInTray(false)
-	a.wvBrowserPID = getWebViewBrowserPID(cr)
-	_ = cr.AllowExternalDrag(true)
-	configureWebViewLowMemSettings(cr)
-	cr.Resize()
-	_ = cr.Show()
-	cr.Navigate(targetURL)
-	procSetForegroundWindow.Call(hwnd)
 }
 
 func (a *winDesktopApp) destroyChromiumOnly(cr *edge.Chromium) {
@@ -651,9 +723,65 @@ func (a *winDesktopApp) destroyChromiumOnly(cr *edge.Chromium) {
 	}
 }
 
+func (a *winDesktopApp) beginRecreateWebViewInPlace() {
+	hwnd := a.mainHwnd
+	if hwnd == 0 || a.quitting {
+		return
+	}
+	wantHTTPS := a.mgr.IsHTTPS()
+	wantSPKI := strings.Join(a.mgr.ActiveTLSSPKIHashes(), ",")
+	if a.webviewReady && a.chromium != nil && a.matchesTLSState(wantHTTPS, wantSPKI) {
+		return
+	}
+
+	a.recreateGen++
+	gen := a.recreateGen
+
+	oldPID := a.wvBrowserPID
+	if oldPID == 0 {
+		oldPID = a.prevBrowserPID
+	}
+	if oldCr := a.chromium; oldCr != nil {
+		a.webviewReady = false
+		a.wvBrowserPID = 0
+		a.lowMemActive = false
+		a.chromium = nil
+		a.destroyChromiumOnly(oldCr)
+	}
+	if oldPID != 0 {
+		a.prevBrowserPID = oldPID
+	}
+
+	go func(pid uint32, myGen uint64) {
+		exited := waitProcessExit(pid, webViewExitWaitTimeout)
+		var okFlag uintptr
+		if exited {
+			okFlag = 1
+		}
+		if a.trayHwnd != 0 && !a.quitting {
+			procPostMessageW.Call(a.trayHwnd, wmAppFinishRecreateWebView, uintptr(myGen), okFlag)
+		}
+	}(oldPID, gen)
+}
+
+func (a *winDesktopApp) finishRecreateWebViewInPlace(gen uint64, exited bool) {
+	if a.quitting || a.mainHwnd == 0 || gen != a.recreateGen {
+		return
+	}
+	if !exited {
+		log.Printf("[desktop] previous WebView2 browser process did not exit within %v; requesting graceful self-restart", webViewExitWaitTimeout)
+		a.requestRestart()
+		return
+	}
+	a.prevBrowserPID = 0
+	a.embedWebViewIntoMainWindow(a.mainHwnd, a.mgr.HostLocalURL())
+}
+
 func (a *winDesktopApp) destroyMainWindow(showHint bool) {
+	a.recreateGen++
 	cr := a.chromium
 	hwnd := a.mainHwnd
+	oldPID := a.wvBrowserPID
 	a.windowReady = false
 	a.webviewReady = false
 	a.wvBrowserPID = 0
@@ -662,6 +790,9 @@ func (a *winDesktopApp) destroyMainWindow(showHint bool) {
 	a.chromium = nil
 	a.mainHwnd = 0
 
+	if oldPID != 0 {
+		a.prevBrowserPID = oldPID
+	}
 	if cr != nil {
 		a.destroyChromiumOnly(cr)
 	}
@@ -850,6 +981,15 @@ func trayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			}
 			a.showBalloon(a.appTitle, fmt.Sprintf("进入托盘已空闲 %d 分钟，已自动暂停全部局域网共享。点击托盘菜单或打开主窗口可随时恢复。", mins))
 			return 0
+		case wmAppRecreateWebView:
+			a.updateTrayTip()
+			if a.mainHwnd != 0 && !a.quitting {
+				a.beginRecreateWebViewInPlace()
+			}
+			return 0
+		case wmAppFinishRecreateWebView:
+			a.finishRecreateWebViewInPlace(uint64(wParam), lParam != 0)
+			return 0
 		case wmDestroy:
 			a.removeTrayIcon()
 			return 0
@@ -999,6 +1139,8 @@ func Run(ctx context.Context, opts RunOptions) error {
 		winState:          initialWin,
 		lastSavedWin:      initialWin,
 		onWinStateChanged: opts.OnWindowStateChanged,
+		restartArgs:       append([]string(nil), opts.RestartArgs...),
+		beforeRestart:     opts.BeforeRestart,
 	}
 	desktopInstance = app
 	defer func() { desktopInstance = nil }()
@@ -1039,6 +1181,21 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 	})
 	defer app.mgr.SetAutoPausedHook(nil)
+	app.mgr.SetStatusChangedHook(func(st share.HostStatus) {
+		if app.trayHwnd == 0 || app.quitting || app.mainHwnd == 0 {
+			return
+		}
+		nextSPKI := strings.Join(app.mgr.ActiveTLSSPKIHashes(), ",")
+		if !app.matchesTLSState(st.HTTPS, nextSPKI) {
+			go func() {
+				time.Sleep(120 * time.Millisecond)
+				if app.trayHwnd != 0 && !app.quitting && app.mainHwnd != 0 {
+					procPostMessageW.Call(app.trayHwnd, wmAppRecreateWebView, 0, 0)
+				}
+			}()
+		}
+	})
+	defer app.mgr.SetStatusChangedHook(nil)
 
 	// Support external cancellation (e.g., OS signals in tests).
 	go func() {
@@ -1062,6 +1219,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+	if app.restartRequested {
+		return ErrRestartRequested
 	}
 	return nil
 }

@@ -736,6 +736,29 @@ func ListenWithFallback(host string, startPort int, maxAttempts int) (net.Listen
 	return res.Listener(), res.Port, nil
 }
 
+// ApplyURLScheme returns a copy of urls with every URL scheme set to "https" or "http".
+func ApplyURLScheme(urls []AddressInfo, https bool) []AddressInfo {
+	scheme := "http://"
+	oldPrefix := "https://"
+	if https {
+		scheme = "https://"
+		oldPrefix = "http://"
+	}
+	out := make([]AddressInfo, len(urls))
+	for i, u := range urls {
+		info := u
+		if strings.HasPrefix(info.URL, oldPrefix) {
+			info.URL = scheme + strings.TrimPrefix(info.URL, oldPrefix)
+		} else if !strings.HasPrefix(info.URL, scheme) && info.IP != "" {
+			if idx := strings.LastIndex(info.URL, ":"); idx > 0 {
+				info.URL = scheme + net.JoinHostPort(info.IP, info.URL[idx+1:])
+			}
+		}
+		out[i] = info
+	}
+	return out
+}
+
 // OpenBrowser launches the system default browser for url.
 func OpenBrowser(url string) error {
 	var cmd *exec.Cmd

@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/bailicode/lan-beam/internal/desktop"
@@ -41,6 +43,7 @@ var boolFlagNames = map[string]bool{
 	"pause-dir":          true,
 	"allow-delete":       true,
 	"persist":            true,
+	"https":              true,
 	"open":               true,
 	"no-qr":              true,
 	"allow-firewall":     true,
@@ -98,6 +101,9 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.opts.DirPaused, "pause-dir", false, "启动时暂停共享目录，仅开放实时收发流")
 	fs.BoolVar(&cfg.opts.AllowDelete, "allow-delete", false, "允许 Web 端物理删除宿主机共享目录内文件")
 	fs.BoolVar(&cfg.opts.Persist, "persist", false, "将实时消息流历史持久化到 .lanbeam/history.json")
+	fs.BoolVar(&cfg.opts.HTTPS, "https", false, "启用局域网 HTTPS 加密传输（自动生成本地根 CA 或配合自定义证书）")
+	fs.StringVar(&cfg.opts.TLSCertFile, "tls-cert", "", "自定义 TLS 证书路径（PEM 格式，须与 --tls-key 成对使用）")
+	fs.StringVar(&cfg.opts.TLSKeyFile, "tls-key", "", "自定义 TLS 私钥路径（PEM 格式，须与 --tls-cert 成对使用）")
 	fs.StringVar(&cfg.opts.Title, "title", "", "自定义网页标题（默认 LanBeam · 局域网快传）")
 	fs.BoolVar(&cfg.opts.OpenBrowser, "open", false, "CLI 模式下启动后自动打开本机默认浏览器")
 	fs.BoolVar(&cfg.opts.NoQR, "no-qr", false, "CLI 模式下不在终端打印二维码")
@@ -193,6 +199,20 @@ func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
 	if !cfg.explicit["title"] && prefs.Title != "" && prefs.Title != "百里工具箱-共享" {
 		opts.Title = prefs.Title
 	}
+	if !cfg.explicit["https"] && prefs.HTTPS {
+		opts.HTTPS = true
+	}
+	if !cfg.explicit["tls-cert"] && prefs.TLSCertFile != "" {
+		opts.TLSCertFile = prefs.TLSCertFile
+	}
+	if !cfg.explicit["tls-key"] && prefs.TLSKeyFile != "" {
+		opts.TLSKeyFile = prefs.TLSKeyFile
+	}
+	opts.AutoUpdateDisabled = prefs.AutoUpdateDisabled
+	opts.SkippedUpdateVersion = prefs.SkippedUpdateVersion
+	opts.LastUpdateCheckAt = prefs.LastUpdateCheckAt
+	opts.UpdateCheckDay = prefs.UpdateCheckDay
+	opts.UpdateCheckCountToday = prefs.UpdateCheckCountToday
 	return opts
 }
 
@@ -234,13 +254,19 @@ func runDesktop(cfg cliConfig) {
 	if desktop.EnsureStandardUserForDesktop(cfg.noDeelevate, os.Args[1:]) {
 		return
 	}
+	var guard *desktop.SingleInstanceGuard
 	if !cfg.noSingleInstance && !cfg.explicit["port"] {
-		guard, alreadyRunning := desktop.AcquireSingleInstance()
+		var alreadyRunning bool
+		guard, alreadyRunning = desktop.AcquireSingleInstance()
 		if alreadyRunning {
 			return
 		}
-		defer guard.Release()
 	}
+	defer func() {
+		if guard != nil {
+			guard.Release()
+		}
+	}()
 
 	storage := desktop.ResolveStoragePaths(cfg.portable)
 	prefsPath := storage.PrefsPath
@@ -256,6 +282,27 @@ func runDesktop(cfg cliConfig) {
 		prefs.ConfigVersion = desktop.CurrentConfigVersion
 	}
 	opts := mergeDesktopPrefs(cfg, prefs)
+	opts.TLSDir = storage.TLSDir
+	opts.Portable = storage.Portable
+	if storage.WebViewDataDir != "" {
+		opts.UpdateCacheDir = filepath.Join(filepath.Dir(storage.WebViewDataDir), "updates")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var mgr *share.Manager
+	var releaseOnce sync.Once
+	releaseResources := func() {
+		releaseOnce.Do(func() {
+			if mgr != nil {
+				mgr.Close()
+			}
+			if guard != nil {
+				guard.Release()
+			}
+		})
+	}
 
 	actions := share.HostActions{
 		PickFolder: desktop.PickFolder,
@@ -265,17 +312,18 @@ func runDesktop(cfg cliConfig) {
 				p.ApplyOptions(next)
 			})
 		},
+		InstallUpdate: func(req share.UpdateInstallRequest) error {
+			return desktop.InstallDownloadedUpdate(req, os.Args[1:], releaseResources, stop)
+		},
 	}
 
-	mgr, err := share.NewManager(opts, true, actions)
+	var err error
+	mgr, err = share.NewManager(opts, true, actions)
 	if err != nil {
 		desktop.AttachParentConsole()
 		fmt.Fprintf(os.Stderr, "lanbeam init error: %v\n", err)
 		os.Exit(1)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	st, err := mgr.Start(ctx)
 	if err != nil {
@@ -290,7 +338,7 @@ func runDesktop(cfg cliConfig) {
 	}
 	desktop.TrimOwnMemory()
 
-	if err := desktop.Run(ctx, desktop.RunOptions{
+	runErr := desktop.Run(ctx, desktop.RunOptions{
 		Manager:            mgr,
 		StartInTray:        cfg.startInTray,
 		AppTitle:           "LanBeam · 局域网快传",
@@ -302,7 +350,19 @@ func runDesktop(cfg cliConfig) {
 				p.ApplyWindowState(ws)
 			})
 		},
-	}); err != nil {
+		RestartArgs:   os.Args[1:],
+		BeforeRestart: releaseResources,
+	})
+	if errors.Is(runErr, desktop.ErrRestartRequested) {
+		releaseResources()
+		if err := desktop.RelaunchSelf(os.Args[1:], true); err != nil {
+			desktop.AttachParentConsole()
+			fmt.Fprintf(os.Stderr, "lanbeam auto-restart error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if runErr != nil {
 		os.Exit(1)
 	}
 }
@@ -327,6 +387,9 @@ func runCLI(cfg cliConfig) {
 	}
 
 	urls := res.URLs
+	if norm.HTTPS {
+		urls = share.ApplyURLScheme(urls, true)
+	}
 	primaryURL := urls[0].URL
 
 	printBanner(norm, actualPort, urls, res.BoundAddrs(), res.HasLoopback())
@@ -380,6 +443,9 @@ func printBanner(opts share.Options, port int, urls []share.AddressInfo, boundAd
 	} else {
 		modes = append(modes, "消息仅存内存")
 	}
+	if opts.HTTPS {
+		modes = append(modes, "HTTPS 加密")
+	}
 
 	inboxDisplay := opts.InboxDir
 	if inboxDisplay == "" {
@@ -421,9 +487,13 @@ func printBanner(opts share.Options, port int, urls []share.AddressInfo, boundAd
 	if opts.PIN != "" {
 		pinHeader = ` -H "X-LanBeam-Pin: <PIN>"`
 	}
+	tlsFlag := ""
+	if opts.HTTPS {
+		tlsFlag = " -k"
+	}
 	fmt.Println("  curl 示例:")
-	fmt.Printf("    发消息 : curl%s -d \"hello\" %s/api/messages\n", pinHeader, primary)
-	fmt.Printf("    传文件 : curl%s -F \"file=@app.exe\" %s/api/upload\n", pinHeader, primary)
+	fmt.Printf("    发消息 : curl%s%s -d \"hello\" %s/api/messages\n", tlsFlag, pinHeader, primary)
+	fmt.Printf("    传文件 : curl%s%s -F \"file=@app.exe\" %s/api/upload\n", tlsFlag, pinHeader, primary)
 }
 
 func isLoopbackHost(host string) bool {

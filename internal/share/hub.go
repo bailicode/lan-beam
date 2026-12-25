@@ -163,6 +163,49 @@ func (h *Hub) BroadcastHostOnly(event string, payload any) {
 	h.mu.RUnlock()
 }
 
+// PeerByID looks up an active SSE peer by ID.
+func (h *Hub) PeerByID(id string) (PeerInfo, bool) {
+	if id == "" {
+		return PeerInfo{}, false
+	}
+	h.mu.RLock()
+	c, ok := h.clients[id]
+	var info PeerInfo
+	if ok {
+		info = c.Info
+	}
+	h.mu.RUnlock()
+	return info, ok
+}
+
+// SendToPeer delivers an SSE event strictly to one target peer ID.
+// Returns false if the target peer is offline or the hub is closed.
+func (h *Hub) SendToPeer(targetID, event string, payload any) bool {
+	if targetID == "" {
+		return false
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	frame := []byte(fmt.Sprintf("event: %s\ndata: %s\n\n", event, data))
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.closed {
+		return false
+	}
+	c, ok := h.clients[targetID]
+	if !ok {
+		return false
+	}
+	select {
+	case c.ch <- frame:
+		return true
+	default:
+		return false
+	}
+}
+
 // PeerNameByIP returns the display name of the most recently connected peer with ip.
 func (h *Hub) PeerNameByIP(ip string) string {
 	target := strings.TrimSpace(ip)

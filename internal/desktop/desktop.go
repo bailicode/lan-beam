@@ -11,6 +11,8 @@ var (
 	ErrCanceled = errors.New("dialog canceled")
 	// ErrUnsupported indicates the current OS does not support the requested native desktop feature.
 	ErrUnsupported = errors.New("unsupported on current platform")
+	// ErrRestartRequested signals the desktop runner to release port/mutex and relaunch itself cleanly.
+	ErrRestartRequested = errors.New("desktop restart requested")
 )
 
 // RunOptions configures the desktop application shell.
@@ -22,4 +24,6 @@ type RunOptions struct {
 	Portable             bool
 	InitialWindowState   WindowState
 	OnWindowStateChanged func(WindowState)
+	RestartArgs          []string
+	BeforeRestart        func()
 }

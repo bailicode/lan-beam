@@ -199,6 +199,9 @@ func TestResolveStoragePathsPortableAndStandard(t *testing.T) {
 	if want := filepath.Join(cacheBase, "LanBeam", "WebView2"); std.WebViewDataDir != want {
 		t.Fatalf("standard WebViewDataDir = %q, want %q", std.WebViewDataDir, want)
 	}
+	if want := filepath.Join(cfgBase, "LanBeam", "tls"); std.TLSDir != want {
+		t.Fatalf("standard TLSDir = %q, want %q", std.TLSDir, want)
+	}
 
 	// 2. --portable flag enables portable storage even without marker file.
 	forced := ResolveStoragePathsForExecutable(exePath, true, cfgBase, cacheBase)
@@ -210,6 +213,9 @@ func TestResolveStoragePathsPortableAndStandard(t *testing.T) {
 	}
 	if want := filepath.Join(appDir, "data", "WebView2"); forced.WebViewDataDir != want {
 		t.Fatalf("forced WebViewDataDir = %q, want %q", forced.WebViewDataDir, want)
+	}
+	if want := filepath.Join(appDir, "data", "tls"); forced.TLSDir != want {
+		t.Fatalf("forced TLSDir = %q, want %q", forced.TLSDir, want)
 	}
 
 	// 3. Marker file beside executable enables portable mode automatically and isolates writes.
@@ -291,5 +297,36 @@ func TestPreferencesTrayIdleDefaultsLegacyAndRoundTrip(t *testing.T) {
 	afterWin := LoadPreferences(cfgPath)
 	if !afterWin.TrayIdleAutoPauseDisabled || afterWin.TrayIdleMinutes != 30 {
 		t.Fatalf("ApplyWindowState erased tray idle settings: %+v", afterWin)
+	}
+}
+
+func TestPreferencesAutoUpdateDefaultsAndRoundTrip(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+
+	// Legacy config.json without update fields defaults auto-update enabled (disabled=false).
+	if err := os.WriteFile(cfgPath, []byte(`{"rootDir":"D:\\Share","port":7010}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy := LoadPreferences(cfgPath)
+	if legacy.AutoUpdateDisabled {
+		t.Fatalf("expected legacy config to default auto-update enabled, got %+v", legacy)
+	}
+
+	want := Preferences{
+		RootDir:               `D:\Share`,
+		Port:                  7010,
+		AutoUpdateDisabled:    true,
+		SkippedUpdateVersion:  "1.2.3",
+		LastUpdateCheckAt:     1700000000,
+		UpdateCheckDay:        "2026-12-24",
+		UpdateCheckCountToday: 2,
+	}
+	if err := SavePreferences(cfgPath, want); err != nil {
+		t.Fatalf("SavePreferences: %v", err)
+	}
+	got := LoadPreferences(cfgPath)
+	if got != want {
+		t.Fatalf("round-trip update prefs mismatch: got %+v, want %+v", got, want)
 	}
 }

@@ -17,6 +17,7 @@ go vet ./...
 echo "==> [3/4] Frontend & boundary check"
 if command -v node >/dev/null 2>&1; then
   node --check internal/share/web/sensitive.js
+  node --check internal/share/web/webrtc.js
   node --check internal/share/web/app.js
 else
   echo "  [skip] node not found; skipping JS syntax check"

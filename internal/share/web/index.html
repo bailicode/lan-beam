@@ -97,6 +97,9 @@
           <span>访问动态</span>
           <span id="host-access-badge" class="host-access-badge hidden">0</span>
         </button>
+        <button id="host-update-btn" type="button" class="btn btn-xs btn-update hidden" title="发现 LanBeam 新版本，点击查看更新并安装">
+          <span id="host-update-btn-text">⬆ 新版本</span>
+        </button>
         <button id="host-settings-btn" class="btn btn-xs btn-secondary">服务设置</button>
         <button id="host-browser-btn" class="btn btn-xs btn-secondary">浏览器打开</button>
         <button id="host-qr-toggle-btn" class="btn btn-xs btn-primary">收起二维码</button>
@@ -256,6 +259,10 @@
             <code id="host-pin-value">••••</code>
             <button id="host-pin-toggle-btn" class="btn btn-xs btn-ghost">显示</button>
           </div>
+          <div id="host-qr-tls-box" class="host-tls-box hidden">
+            <span>🔒 HTTPS 已启用</span>
+            <a id="host-qr-ca-link" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt">下载根证书</a>
+          </div>
           <div id="host-qr-fw-note" class="host-qr-fw-note hidden"></div>
         </div>
       </aside>
@@ -306,6 +313,10 @@
             <code id="curl-msg-cmd"></code>
             <button id="btn-copy-curl-msg" class="btn btn-xs btn-secondary">复制</button>
           </div>
+        </div>
+        <div id="qr-tls-row" class="host-tls-box hidden">
+          <span>🔒 当前为 HTTPS 局域网加密连接</span>
+          <a id="qr-ca-download-link" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt">下载根证书 (.crt)</a>
         </div>
         <div id="qr-fw-alert" class="fw-alert hidden"></div>
         <details class="lan-help">
@@ -406,6 +417,41 @@
             <input id="hs-tray-idle-minutes" type="number" min="1" max="1440" value="10" required />
           </label>
         </div>
+        <div class="tls-setting">
+          <label class="check-field">
+            <input id="hs-https" type="checkbox" />
+            <span>启用局域网 HTTPS 加密传输（TLS 1.3，默认关闭）</span>
+          </label>
+          <div id="hs-tls-info-box" class="tls-info-box hidden">
+            <div class="tls-fp-row">
+              <span>证书指纹 (SHA-256)：</span>
+              <code id="hs-tls-fingerprint">-</code>
+            </div>
+            <div class="tls-ca-row">
+              <a id="hs-tls-ca-download" class="btn btn-xs btn-secondary" href="/api/tls/ca.crt" download="LanBeam-Local-CA.crt">下载局域网根证书 (.crt)</a>
+              <span class="tls-guide">手机安装并信任根证书后扫码无警告</span>
+            </div>
+          </div>
+          <details class="tls-custom-details">
+            <summary>高级：使用自定义 TLS 证书（可选）</summary>
+            <div class="tls-custom-fields">
+              <label class="field">
+                <span>证书路径 (.pem / .crt)</span>
+                <input id="hs-tls-cert" type="text" placeholder="留空则自动生成本地根 CA" />
+              </label>
+              <label class="field">
+                <span>私钥路径 (.key)</span>
+                <input id="hs-tls-key" type="text" placeholder="留空则自动生成本地根 CA" />
+              </label>
+            </div>
+          </details>
+        </div>
+        <div class="update-setting">
+          <label class="check-field">
+            <input id="hs-auto-update" type="checkbox" checked />
+            <span>空闲时自动检查新版本（默认开启，静默不打扰）</span>
+          </label>
+        </div>
         <div class="dialog-footer">
           <button type="button" class="btn btn-secondary btn-sm" data-close-modal="host-settings-modal">取消</button>
           <button type="submit" class="btn btn-primary btn-sm">保存并生效</button>
@@ -462,7 +508,7 @@
           </a>
         </div>
         <div class="about-quick-actions">
-          <a class="btn btn-xs btn-secondary" data-external-link="1" href="https://github.com/bailicode/lan-beam/releases" target="_blank" rel="noopener noreferrer">检查更新</a>
+          <button id="about-check-update-btn" type="button" class="btn btn-xs btn-secondary">检查更新</button>
           <a class="btn btn-xs btn-secondary" data-external-link="1" href="https://github.com/bailicode/lan-beam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
           <button id="about-copy-info-btn" type="button" class="btn btn-xs btn-secondary">复制版本信息</button>
         </div>
@@ -471,10 +517,103 @@
     </div>
   </div>
 
+  <!-- Host Software Update Modal (local host only) -->
+  <div id="host-update-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="host-update-title">
+    <div class="modal-backdrop" data-close-modal="host-update-modal"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <div class="preview-title-wrap">
+          <h3 id="host-update-title">发现新版本</h3>
+          <span id="update-mode-pill" class="badge badge-info">安装版</span>
+        </div>
+        <button class="icon-btn" data-close-modal="host-update-modal" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body update-modal-body">
+        <div class="update-version-row">
+          <span id="update-version-compare" class="update-version-compare">v- → v-</span>
+          <a id="update-release-link" class="update-release-link hidden" data-external-link="1" href="https://github.com/bailicode/lan-beam/releases" target="_blank" rel="noopener noreferrer">查看发布页 ↗</a>
+        </div>
+        <div id="update-notes" class="update-notes-box">暂无更新说明</div>
+        <div id="update-progress-box" class="update-progress-box hidden">
+          <div class="progress-track">
+            <div id="update-progress-fill" class="progress-fill" style="width:0%"></div>
+          </div>
+          <div id="update-progress-text" class="transfer-stats">准备下载...</div>
+        </div>
+        <p id="update-error" class="update-error hidden"></p>
+        <p class="update-hint">下载完成后将自动校验官方 SHA256SUMS.txt 完整哈希，再启动安装或便携版原地替换。</p>
+        <div class="update-modal-footer">
+          <button id="update-skip-btn" type="button" class="btn btn-xs btn-ghost">忽略此版本</button>
+          <div class="update-footer-right">
+            <button id="update-later-btn" type="button" class="btn btn-secondary btn-sm" data-close-modal="host-update-modal">稍后再说</button>
+            <button id="update-action-btn" type="button" class="btn btn-primary btn-sm">下载并安装</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2P WebRTC Direct Modal (end-to-end encrypted, bypasses server) -->
+  <div id="p2p-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="p2p-modal-title">
+    <div class="modal-backdrop" data-close-modal="p2p-modal"></div>
+    <div class="modal-card modal-md p2p-modal-card">
+      <div class="modal-header">
+        <div class="preview-title-wrap">
+          <h3 id="p2p-modal-title" class="truncate">点对点加密直连</h3>
+          <span id="p2p-status-badge" class="badge badge-info">未连接</span>
+        </div>
+        <div class="modal-header-actions">
+          <button id="p2p-connect-btn" type="button" class="btn btn-xs btn-primary">发起直连</button>
+          <button id="p2p-disconnect-btn" type="button" class="btn btn-xs btn-ghost hidden">断开</button>
+          <button class="icon-btn" data-close-modal="p2p-modal" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div class="p2p-security-strip">
+        <span>🔒 WebRTC DTLS 端到端加密 · 文件与私聊字节直达对端，不经过宿主机服务端</span>
+      </div>
+      <div id="p2p-fail-banner" class="p2p-fail-banner hidden">
+        <span id="p2p-fail-text">直连失败，可能受 Wi-Fi AP 隔离影响。</span>
+        <div class="p2p-fail-actions">
+          <button id="p2p-retry-btn" type="button" class="btn btn-xs btn-primary">重试直连</button>
+          <button id="p2p-fallback-btn" type="button" class="btn btn-xs btn-secondary">改用公屏中转</button>
+        </div>
+      </div>
+      <div id="p2p-invite-banner" class="p2p-invite-banner hidden">
+        <span id="p2p-invite-text">对端请求建立点对点加密直连</span>
+        <div class="p2p-fail-actions">
+          <button id="p2p-accept-btn" type="button" class="btn btn-xs btn-primary">接受直连</button>
+          <button id="p2p-reject-btn" type="button" class="btn btn-xs btn-ghost">拒绝</button>
+        </div>
+      </div>
+      <div id="p2p-body" class="p2p-body">
+        <div id="p2p-empty" class="empty-state">
+          <div class="empty-icon" aria-hidden="true">⚡</div>
+          <p class="empty-title">独立直连 · 零服务端中转</p>
+          <p class="empty-desc">建立连接后即可直接私聊或互传大文件（支持分片断点续传）</p>
+        </div>
+        <div id="p2p-messages-list" class="p2p-messages-list"></div>
+        <div id="p2p-transfers-list" class="p2p-transfers-list"></div>
+      </div>
+      <div class="p2p-composer">
+        <div class="composer-toolbar">
+          <button id="p2p-pick-file-btn" type="button" class="tool-btn">📎 直传文件</button>
+          <button id="p2p-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false">🔒 密文</button>
+          <span class="composer-hint hide-xs">Enter 发送 · 数据不经服务端</span>
+        </div>
+        <div class="composer-input-row">
+          <textarea id="p2p-msg-input" rows="2" placeholder="发送点对点加密私聊消息..."></textarea>
+          <button id="p2p-send-btn" type="button" class="btn btn-primary send-btn">发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <input id="input-p2p-file" type="file" multiple class="hidden" />
+
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="sensitive.js"></script>
+  <script src="webrtc.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

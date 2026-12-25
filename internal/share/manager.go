@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ type HostActions struct {
 	OnConfigChanged  func(opts Options)
 	OnStatusChanged  func(status HostStatus)
 	OnAutoPaused     func(idleMinutes int)
+	InstallUpdate    func(req UpdateInstallRequest) error
 }
 
 // HostConfigPatch describes a partial update to the running server configuration.
@@ -48,6 +50,10 @@ type HostConfigPatch struct {
 	TrayIdleAutoPause *bool   `json:"trayIdleAutoPause,omitempty"`
 	TrayIdleMinutes   *int    `json:"trayIdleMinutes,omitempty"`
 	Title             *string `json:"title,omitempty"`
+	HTTPS             *bool   `json:"https,omitempty"`
+	TLSCertFile       *string `json:"tlsCertFile,omitempty"`
+	TLSKeyFile        *string `json:"tlsKeyFile,omitempty"`
+	AutoUpdate        *bool   `json:"autoUpdate,omitempty"`
 }
 
 // HostStatus summarizes the live server state exposed only to the authorized local host UI.
@@ -64,6 +70,12 @@ type HostStatus struct {
 	TrayIdleMinutes   int            `json:"trayIdleMinutes"`
 	Title             string         `json:"title"`
 	Version           string         `json:"version"`
+	HTTPS             bool           `json:"https"`
+	TLSCertFile       string         `json:"tlsCertFile,omitempty"`
+	TLSKeyFile        string         `json:"tlsKeyFile,omitempty"`
+	TLSMode           string         `json:"tlsMode"`
+	TLSFingerprint    string         `json:"tlsFingerprint,omitempty"`
+	TLSCAAvailable    bool           `json:"tlsCaAvailable"`
 	Paused            bool           `json:"paused"`
 	DirPaused         bool           `json:"dirPaused"`
 	URLs              []AddressInfo  `json:"urls"`
@@ -73,6 +85,7 @@ type HostStatus struct {
 	CanPickFolder     bool           `json:"canPickFolder"`
 	CanOpenFolder     bool           `json:"canOpenFolder"`
 	CanAllowFW        bool           `json:"canAllowFirewall"`
+	AutoUpdate        bool           `json:"autoUpdate"`
 }
 
 // Manager supervises a live LANBeam Server with hot-reloadable config and loopback-only host controls.
@@ -82,6 +95,7 @@ type Manager struct {
 	server           *Server
 	serverHandler    http.Handler
 	httpSrv          *http.Server
+	tlsMgr           *TLSManager
 	listeners        map[string]net.Listener
 	boundOrder       []string
 	port             int
@@ -102,6 +116,7 @@ type Manager struct {
 	baseCtx          context.Context
 	closed           bool
 	exePath          string
+	updater          *UpdateService
 }
 
 // NewManager creates a Manager with normalized initial options.
@@ -137,7 +152,54 @@ func NewManager(opts Options, enableHostAPI bool, actions HostActions) (*Manager
 	if m.actions.OpenInBrowser == nil {
 		m.actions.OpenInBrowser = OpenBrowser
 	}
+	if enableHostAPI {
+		m.updater = NewUpdateService(UpdateServiceConfig{
+			Enabled:         !norm.AutoUpdateDisabled,
+			Portable:        norm.Portable,
+			CurrentVersion:  norm.Version,
+			CacheDir:        norm.UpdateCacheDir,
+			SkippedVersion:  norm.SkippedUpdateVersion,
+			LastCheckAt:     norm.LastUpdateCheckAt,
+			CheckDay:        norm.UpdateCheckDay,
+			CheckCountToday: norm.UpdateCheckCountToday,
+			ActivityFn:      m.activitySnapshot,
+			OnStateChanged: func(st UpdateState) {
+				m.mu.RLock()
+				srv := m.server
+				m.mu.RUnlock()
+				if srv != nil {
+					srv.BroadcastHostOnly("host.update", st)
+				}
+			},
+			OnMetaChanged: func(meta UpdateMeta) {
+				m.mu.Lock()
+				m.opts.LastUpdateCheckAt = meta.LastCheckAt
+				m.opts.UpdateCheckDay = meta.CheckDay
+				m.opts.UpdateCheckCountToday = meta.CheckCountToday
+				m.opts.SkippedUpdateVersion = meta.SkippedVersion
+				savedOpts := m.opts
+				cb := m.actions.OnConfigChanged
+				m.mu.Unlock()
+				if cb != nil {
+					cb(savedOpts)
+				}
+			},
+		})
+	}
 	return m, nil
+}
+
+// ConfigureUpdaterForTest redirects the updater to a local mock Release server for tests.
+func (m *Manager) ConfigureUpdaterForTest(apiBase string, schedule UpdateScheduleConfig, targetOS, targetArch string, portable bool, nowFn func() time.Time) {
+	if m.updater == nil {
+		return
+	}
+	m.updater.ConfigureForTest(apiBase, schedule, targetOS, targetArch, portable, nowFn)
+}
+
+// UpdateService returns the manager's updater instance (nil when host API is disabled).
+func (m *Manager) UpdateService() *UpdateService {
+	return m.updater
 }
 
 func isLoopbackRequest(r *http.Request) bool {
@@ -208,6 +270,50 @@ func (m *Manager) Port() int {
 	return m.port
 }
 
+// IsHTTPS reports whether HTTPS mode is currently active.
+func (m *Manager) IsHTTPS() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.opts.HTTPS && m.tlsMgr != nil && m.tlsMgr.Mode() != "off"
+}
+
+// ActiveTLSSPKIHashes returns SPKI SHA-256 Base64 pins for the active TLS certificates.
+func (m *Manager) ActiveTLSSPKIHashes() []string {
+	m.mu.RLock()
+	tm := m.tlsMgr
+	enabled := m.opts.HTTPS
+	m.mu.RUnlock()
+	if !enabled || tm == nil || tm.Mode() == "off" {
+		return nil
+	}
+	return tm.SPKISHA256Base64()
+}
+
+func (m *Manager) activeTLSConfig() *tls.Config {
+	m.mu.RLock()
+	tm := m.tlsMgr
+	enabled := m.opts.HTTPS
+	m.mu.RUnlock()
+	if !enabled || tm == nil || tm.Mode() == "off" {
+		return nil
+	}
+	return tm.TLSConfig()
+}
+
+func (m *Manager) scheme() string {
+	if m.IsHTTPS() {
+		return "https"
+	}
+	return "http"
+}
+
+func (m *Manager) schemeLocked() string {
+	if m.opts.HTTPS && m.tlsMgr != nil && m.tlsMgr.Mode() != "off" {
+		return "https"
+	}
+	return "http"
+}
+
 // PrimaryURL returns the recommended LAN URL for clients.
 func (m *Manager) PrimaryURL() string {
 	m.mu.RLock()
@@ -215,7 +321,7 @@ func (m *Manager) PrimaryURL() string {
 	if len(m.urls) > 0 {
 		return m.urls[0].URL
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", m.port)
+	return fmt.Sprintf("%s://127.0.0.1:%d", m.schemeLocked(), m.port)
 }
 
 // HostLocalURL returns the loopback bootstrap URL that authorizes the local desktop or browser UI.
@@ -223,19 +329,20 @@ func (m *Manager) HostLocalURL() string {
 	m.mu.RLock()
 	port := m.port
 	host := m.opts.Host
+	scheme := m.schemeLocked()
 	m.mu.RUnlock()
 	localHost := "127.0.0.1"
 	if host == "::1" {
 		localHost = "::1"
 	}
-	base := "http://" + net.JoinHostPort(localHost, strconv.Itoa(port))
+	base := scheme + "://" + net.JoinHostPort(localHost, strconv.Itoa(port))
 	if m.enableHostAPI && m.hostToken != "" {
 		return fmt.Sprintf("%s/?host_token=%s", base, m.hostToken)
 	}
 	return base + "/"
 }
 
-func (m *Manager) newConfiguredServer(opts Options, urls []AddressInfo, fw FirewallReport) (*Server, error) {
+func (m *Manager) newConfiguredServer(opts Options, urls []AddressInfo, fw FirewallReport, tm *TLSManager) (*Server, error) {
 	srv, err := NewServer(opts)
 	if err != nil {
 		return nil, err
@@ -243,6 +350,17 @@ func (m *Manager) newConfiguredServer(opts Options, urls []AddressInfo, fw Firew
 	srv.SetURLs(urls)
 	srv.SetFirewallReport(fw)
 	srv.SetDirPausedHook(m.IsDirPaused)
+	srv.SetTLSHooks(func() (bool, bool, string) {
+		if tm == nil || tm.Mode() == "off" {
+			return false, false, ""
+		}
+		return true, len(tm.CACertPEM()) > 0, tm.FingerprintSHA256()
+	}, func() []byte {
+		if tm == nil || tm.Mode() == "off" {
+			return nil
+		}
+		return tm.CACertPEM()
+	})
 	if m.enableHostAPI {
 		srv.SetHostHooks(m.isHostAuthorized, m.IsPaused)
 	}
@@ -285,9 +403,19 @@ func (m *Manager) Start(ctx context.Context) (HostStatus, error) {
 	if err != nil {
 		return HostStatus{}, err
 	}
+	order := make([]string, 0, len(res.Listeners))
+	for _, bl := range res.Listeners {
+		order = append(order, bl.IP)
+	}
+	tm, err := NewTLSManager(opts, order)
+	if err != nil {
+		res.Close()
+		return HostStatus{}, err
+	}
+	urls := ApplyURLScheme(res.URLs, tm.Mode() != "off")
 	fw := m.diagnoseFirewall(opts.Host, res.Port)
 
-	srv, err := m.newConfiguredServer(opts, res.URLs, fw)
+	srv, err := m.newConfiguredServer(opts, urls, fw, tm)
 	if err != nil {
 		res.Close()
 		return HostStatus{}, err
@@ -295,31 +423,34 @@ func (m *Manager) Start(ctx context.Context) (HostStatus, error) {
 	httpSrv := m.newHTTPServer()
 
 	listenersMap := make(map[string]net.Listener, len(res.Listeners))
-	order := make([]string, 0, len(res.Listeners))
 	for _, bl := range res.Listeners {
 		listenersMap[bl.IP] = bl.Listener
-		order = append(order, bl.IP)
 	}
 
 	m.mu.Lock()
 	m.opts = srv.Options()
+	m.tlsMgr = tm
 	m.server = srv
 	m.serverHandler = srv.Handler()
 	m.httpSrv = httpSrv
 	m.listeners = listenersMap
 	m.boundOrder = order
 	m.port = res.Port
-	m.urls = res.URLs
+	m.urls = urls
 	m.fw = fw
 	status := m.statusLocked()
 	m.mu.Unlock()
 
 	for _, bl := range res.Listeners {
+		wrapped := newDynamicTLSListener(bl.Listener, m.activeTLSConfig)
 		go func(l net.Listener) {
 			_ = httpSrv.Serve(l)
-		}(bl.Listener)
+		}(wrapped)
 	}
 
+	if m.updater != nil {
+		m.updater.Start(ctx)
+	}
 	if m.actions.OnStatusChanged != nil {
 		m.actions.OnStatusChanged(status)
 	}
@@ -335,6 +466,7 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	m.stopIdleTimerLocked()
+	updater := m.updater
 	srv := m.server
 	httpSrv := m.httpSrv
 	listeners := m.listeners
@@ -342,6 +474,9 @@ func (m *Manager) Close() {
 	m.boundOrder = nil
 	m.mu.Unlock()
 
+	if updater != nil {
+		updater.Close()
+	}
 	if srv != nil {
 		srv.CloseHub()
 	}
@@ -367,9 +502,18 @@ func (m *Manager) Status() HostStatus {
 func (m *Manager) statusLocked() HostStatus {
 	urls := make([]AddressInfo, len(m.urls))
 	copy(urls, m.urls)
-	primary := fmt.Sprintf("http://127.0.0.1:%d", m.port)
+	scheme := m.schemeLocked()
+	primary := fmt.Sprintf("%s://127.0.0.1:%d", scheme, m.port)
 	if len(urls) > 0 {
 		primary = urls[0].URL
+	}
+	tlsMode := "off"
+	tlsFP := ""
+	caAvail := false
+	if m.tlsMgr != nil && m.opts.HTTPS {
+		tlsMode = m.tlsMgr.Mode()
+		tlsFP = m.tlsMgr.FingerprintSHA256()
+		caAvail = len(m.tlsMgr.CACertPEM()) > 0
 	}
 	return HostStatus{
 		RootDir:           m.opts.RootDir,
@@ -384,6 +528,12 @@ func (m *Manager) statusLocked() HostStatus {
 		TrayIdleMinutes:   m.opts.TrayIdleMinutes,
 		Title:             m.opts.Title,
 		Version:           m.opts.Version,
+		HTTPS:             m.opts.HTTPS && tlsMode != "off",
+		TLSCertFile:       m.opts.TLSCertFile,
+		TLSKeyFile:        m.opts.TLSKeyFile,
+		TLSMode:           tlsMode,
+		TLSFingerprint:    tlsFP,
+		TLSCAAvailable:    caAvail,
 		Paused:            m.paused,
 		DirPaused:         m.dirPaused,
 		URLs:              urls,
@@ -393,6 +543,7 @@ func (m *Manager) statusLocked() HostStatus {
 		CanPickFolder:     m.actions.PickFolder != nil,
 		CanOpenFolder:     m.actions.OpenFolder != nil,
 		CanAllowFW:        m.actions.AllowFirewall != nil,
+		AutoUpdate:        !m.opts.AutoUpdateDisabled,
 	}
 }
 
@@ -452,16 +603,46 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	if patch.Title != nil {
 		next.Title = *patch.Title
 	}
+	if patch.HTTPS != nil {
+		next.HTTPS = *patch.HTTPS
+	}
+	if patch.TLSCertFile != nil {
+		next.TLSCertFile = strings.TrimSpace(*patch.TLSCertFile)
+	}
+	if patch.TLSKeyFile != nil {
+		next.TLSKeyFile = strings.TrimSpace(*patch.TLSKeyFile)
+	}
+	if patch.AutoUpdate != nil {
+		next.AutoUpdateDisabled = !*patch.AutoUpdate
+	}
 
 	if err := next.Normalize(); err != nil {
 		return HostStatus{}, false, err
 	}
 
+	m.mu.RLock()
+	prevHTTPS := m.opts.HTTPS
+	prevCert := m.opts.TLSCertFile
+	prevKey := m.opts.TLSKeyFile
+	curBoundOrder := append([]string(nil), m.boundOrder...)
+	curTLSMgr := m.tlsMgr
+	m.mu.RUnlock()
+
+	tlsChanged := next.HTTPS != prevHTTPS || next.TLSCertFile != prevCert || next.TLSKeyFile != prevKey
 	rebind := (patch.Port != nil && next.Port != curPort) || (patch.Host != nil && next.Host != curHost)
 
 	if !rebind {
 		next.Port = curPort
-		srv, err := m.newConfiguredServer(next, curURLs, curFW)
+		nextTM := curTLSMgr
+		if tlsChanged {
+			var tErr error
+			nextTM, tErr = NewTLSManager(next, curBoundOrder)
+			if tErr != nil {
+				return HostStatus{}, false, tErr
+			}
+		}
+		nextURLs := ApplyURLScheme(curURLs, next.HTTPS && nextTM != nil && nextTM.Mode() != "off")
+		srv, err := m.newConfiguredServer(next, nextURLs, curFW, nextTM)
 		if err != nil {
 			return HostStatus{}, false, err
 		}
@@ -469,6 +650,8 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		m.mu.Lock()
 		oldSrv := m.server
 		m.opts = srv.Options()
+		m.tlsMgr = nextTM
+		m.urls = nextURLs
 		m.dirPaused = m.opts.DirPaused
 		m.server = srv
 		m.serverHandler = srv.Handler()
@@ -480,6 +663,9 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 
 		if oldSrv != nil {
 			oldSrv.CloseHub()
+		}
+		if patch.AutoUpdate != nil && m.updater != nil {
+			m.updater.SetEnabled(*patch.AutoUpdate)
 		}
 		if m.actions.OnConfigChanged != nil {
 			m.actions.OnConfigChanged(savedOpts)
@@ -494,8 +680,22 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	if err != nil {
 		return HostStatus{}, false, err
 	}
+	newOrder := make([]string, 0, len(res.Listeners))
+	for _, bl := range res.Listeners {
+		newOrder = append(newOrder, bl.IP)
+	}
+	nextTM := curTLSMgr
+	if tlsChanged || nextTM == nil || next.HTTPS {
+		var tErr error
+		nextTM, tErr = NewTLSManager(next, newOrder)
+		if tErr != nil {
+			res.Close()
+			return HostStatus{}, false, tErr
+		}
+	}
+	nextURLs := ApplyURLScheme(res.URLs, next.HTTPS && nextTM != nil && nextTM.Mode() != "off")
 	fw := m.diagnoseFirewall(next.Host, res.Port)
-	srv, err := m.newConfiguredServer(next, res.URLs, fw)
+	srv, err := m.newConfiguredServer(next, nextURLs, fw, nextTM)
 	if err != nil {
 		res.Close()
 		return HostStatus{}, false, err
@@ -503,10 +703,8 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	newHTTPSrv := m.newHTTPServer()
 
 	newListeners := make(map[string]net.Listener, len(res.Listeners))
-	newOrder := make([]string, 0, len(res.Listeners))
 	for _, bl := range res.Listeners {
 		newListeners[bl.IP] = bl.Listener
-		newOrder = append(newOrder, bl.IP)
 	}
 
 	m.mu.Lock()
@@ -515,6 +713,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	oldListeners := m.listeners
 	m.opts = srv.Options()
 	m.opts.Port = res.Port
+	m.tlsMgr = nextTM
 	m.dirPaused = m.opts.DirPaused
 	m.server = srv
 	m.serverHandler = srv.Handler()
@@ -522,7 +721,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	m.listeners = newListeners
 	m.boundOrder = newOrder
 	m.port = res.Port
-	m.urls = res.URLs
+	m.urls = nextURLs
 	m.fw = fw
 	m.lastActivity = m.nowLocked()
 	m.rescheduleIdleTimerLocked()
@@ -531,9 +730,10 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	m.mu.Unlock()
 
 	for _, bl := range res.Listeners {
+		wrapped := newDynamicTLSListener(bl.Listener, m.activeTLSConfig)
 		go func(l net.Listener) {
 			_ = newHTTPSrv.Serve(l)
-		}(bl.Listener)
+		}(wrapped)
 	}
 
 	// Delay old server shutdown briefly so the caller's HTTP response finishes cleanly.
@@ -556,6 +756,9 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 
 	if m.actions.OnConfigChanged != nil {
 		m.actions.OnConfigChanged(savedOpts)
+	}
+	if patch.AutoUpdate != nil && m.updater != nil {
+		m.updater.SetEnabled(*patch.AutoUpdate)
 	}
 	if m.actions.OnStatusChanged != nil {
 		m.actions.OnStatusChanged(status)
@@ -725,9 +928,10 @@ func (m *Manager) RefreshNetwork() HostStatus {
 				}
 				m.mu.Unlock()
 				if attached {
+					wrapped := newDynamicTLSListener(ln, m.activeTLSConfig)
 					go func(l net.Listener) {
 						_ = httpSrv.Serve(l)
-					}(ln)
+					}(wrapped)
 				} else {
 					_ = ln.Close()
 				}
@@ -745,6 +949,12 @@ func (m *Manager) RefreshNetwork() HostStatus {
 		order = append(order, ip)
 	}
 	urls := buildBoundAddressInfos(activeBound, port, discovered)
+	tm := m.tlsMgr
+	httpsOn := m.opts.HTTPS && tm != nil && tm.Mode() != "off"
+	if httpsOn {
+		_ = tm.RefreshIPs(order)
+	}
+	urls = ApplyURLScheme(urls, httpsOn)
 	m.boundOrder = order
 	m.urls = urls
 	m.fw = fw
@@ -1059,6 +1269,7 @@ func (m *Manager) Handler() http.Handler {
 						Value:    m.hostToken,
 						Path:     "/",
 						HttpOnly: true,
+						Secure:   r.TLS != nil,
 						SameSite: http.SameSiteStrictMode,
 						MaxAge:   86400 * 30,
 					})
@@ -1133,15 +1344,21 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid json body")
 			return
 		}
+		prevHTTPS := m.IsHTTPS()
 		status, portChanged, err := m.UpdateConfig(patch)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		schemeChanged := status.HTTPS != prevHTTPS
+		if schemeChanged || portChanged {
+			w.Header().Set("Connection", "close")
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":       status,
-			"portChanged":  portChanged,
-			"bootstrapUrl": m.HostLocalURL(),
+			"status":        status,
+			"portChanged":   portChanged,
+			"schemeChanged": schemeChanged,
+			"bootstrapUrl":  m.HostLocalURL(),
 		})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/pause":
@@ -1293,6 +1510,69 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete && r.URL.Path == "/api/host/access-logs":
 		m.ClearAccessLogs()
 		writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/host/update/status":
+		if m.updater == nil {
+			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, m.updater.State())
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/check":
+		if m.updater == nil {
+			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, m.updater.Check(r.Context(), true))
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/download":
+		if m.updater == nil {
+			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			return
+		}
+		baseCtx := m.baseCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		st, err := m.updater.StartDownload(baseCtx)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/install":
+		if m.updater == nil {
+			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			return
+		}
+		req, err := m.updater.PreparedInstallRequest()
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if m.actions.InstallUpdate == nil {
+			writeJSONError(w, http.StatusNotImplemented, "当前环境不支持自动安装更新")
+			return
+		}
+		st := m.updater.MarkInstalling()
+		installFn := m.actions.InstallUpdate
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = installFn(req)
+		}()
+		writeJSON(w, http.StatusOK, st)
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/update/skip":
+		if m.updater == nil {
+			writeJSONError(w, http.StatusNotImplemented, "update service unavailable")
+			return
+		}
+		var req struct {
+			Version string `json:"version"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeJSON(w, http.StatusOK, m.updater.SkipVersion(req.Version))
 
 	default:
 		writeJSONError(w, http.StatusNotFound, "host endpoint not found")

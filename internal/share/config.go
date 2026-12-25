@@ -39,10 +39,21 @@ type Options struct {
 	TrayIdleAutoPauseDisabled bool   // Disable auto-pausing all sharing after idling in tray (false = enabled by default)
 	TrayIdleMinutes           int    // Idle timeout in minutes while in tray (0 normalizes to 10; valid 1..1440)
 	Title                     string // Optional custom page title
+	HTTPS                     bool   // Enable optional LAN HTTPS (TLS 1.2/1.3)
+	TLSCertFile               string // Optional custom TLS certificate PEM path
+	TLSKeyFile                string // Optional custom TLS private key PEM path
+	TLSDir                    string // Directory storing auto-generated local root CA
 	OpenBrowser               bool   // Auto-open browser on start
 	NoQR                      bool   // Suppress terminal QR output
 	Debug                     bool   // Enable HTTP access logging
 	Version                   string // LANBeam version string
+	AutoUpdateDisabled        bool   // Disable idle background update checks (false = enabled by default)
+	SkippedUpdateVersion      string // Latest version explicitly skipped by the user
+	LastUpdateCheckAt         int64  // Unix timestamp (seconds) of the most recent update check
+	UpdateCheckDay            string // Calendar day (YYYY-MM-DD) for UpdateCheckCountToday
+	UpdateCheckCountToday     int    // Number of background/manual checks executed on UpdateCheckDay
+	Portable                  bool   // True when running in portable mode (selects Portable update asset)
+	UpdateCacheDir            string // Local cache directory for downloaded verified update packages
 }
 
 // Normalize resolves paths, applies defaults, and validates options.
@@ -96,6 +107,15 @@ func (o *Options) Normalize() error {
 	if strings.TrimSpace(o.Title) == "" {
 		o.Title = "LanBeam · 局域网快传"
 	}
+
+	certSet := strings.TrimSpace(o.TLSCertFile) != ""
+	keySet := strings.TrimSpace(o.TLSKeyFile) != ""
+	if certSet != keySet {
+		return fmt.Errorf("TLS certificate and key must be provided together (--tls-cert and --tls-key)")
+	}
+	o.TLSCertFile = strings.TrimSpace(o.TLSCertFile)
+	o.TLSKeyFile = strings.TrimSpace(o.TLSKeyFile)
+	o.TLSDir = strings.TrimSpace(o.TLSDir)
 
 	if o.ReadOnly {
 		o.AllowDelete = false

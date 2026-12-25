@@ -27,6 +27,7 @@ type Server struct {
 	hub             *Hub
 	store           *MessageStore
 	accessLogs      *AccessLogStore
+	resumables      *resumableManager
 	urlsMu          sync.RWMutex
 	urls            []AddressInfo
 	fwMu            sync.RWMutex
@@ -35,6 +36,8 @@ type Server struct {
 	hostChecker     func(*http.Request) bool
 	pausedFn        func() bool
 	dirPausedFn     func() bool
+	tlsInfoFn       func() (enabled bool, caAvailable bool, fingerprint string)
+	caCertFn        func() []byte
 	streamFoldersMu sync.Mutex
 	streamFolders   map[string]time.Time
 	qrCacheMu       sync.RWMutex
@@ -60,6 +63,7 @@ func NewServer(opts Options) (*Server, error) {
 		hub:           NewHub(),
 		store:         store,
 		accessLogs:    NewAccessLogStore(),
+		resumables:    newResumableManager(opts.RootDir),
 		streamFolders: make(map[string]time.Time),
 		qrCache:       make(map[string]string),
 	}, nil
@@ -111,6 +115,24 @@ func (s *Server) SetDirPausedHook(dirPausedFn func() bool) {
 	s.hooksMu.Lock()
 	s.dirPausedFn = dirPausedFn
 	s.hooksMu.Unlock()
+}
+
+// SetTLSHooks configures optional callbacks exposing public TLS status and root CA certificate PEM (never private keys).
+func (s *Server) SetTLSHooks(infoFn func() (enabled bool, caAvailable bool, fingerprint string), caCertFn func() []byte) {
+	s.hooksMu.Lock()
+	s.tlsInfoFn = infoFn
+	s.caCertFn = caCertFn
+	s.hooksMu.Unlock()
+}
+
+func (s *Server) getTLSInfo() (enabled bool, caAvailable bool, fingerprint string) {
+	s.hooksMu.RLock()
+	fn := s.tlsInfoFn
+	s.hooksMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return s.opts.HTTPS, false, ""
 }
 
 func (s *Server) isHostRequest(r *http.Request) bool {
@@ -242,6 +264,11 @@ func (s *Server) BroadcastHostUIAction(action string) {
 	s.hub.BroadcastHostOnly("host.ui", map[string]any{"action": action})
 }
 
+// BroadcastHostOnly sends an SSE event exclusively to authorized host clients.
+func (s *Server) BroadcastHostOnly(event string, payload any) {
+	s.hub.BroadcastHostOnly(event, payload)
+}
+
 func (s *Server) recordFileAccess(r *http.Request, action AccessAction, relPath string, paths []string, name string, size int64) {
 	if r == nil || s.accessLogs == nil {
 		return
@@ -281,6 +308,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Public endpoints
 	mux.HandleFunc("GET /api/info", s.handleInfo)
+	mux.HandleFunc("GET /api/tls/ca.crt", s.handleTLSCACert)
 	mux.HandleFunc("POST /api/auth", s.handleAuth)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 
@@ -298,6 +326,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/qr", protect(s.handleQR))
 	mux.HandleFunc("GET /api/events", protect(s.handleEvents))
 	mux.HandleFunc("POST /api/peer", protect(s.handlePeerRename))
+	mux.HandleFunc("POST /api/rtc/signal", protect(s.handleRTCSignal))
 
 	mux.HandleFunc("GET /api/messages", protect(s.handleListMessages))
 	mux.HandleFunc("POST /api/messages", protect(s.handleCreateMessage))
@@ -307,6 +336,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/files", protect(s.handleListFiles))
 	mux.HandleFunc("POST /api/upload", protect(s.handleUploadMultipart))
 	mux.HandleFunc("PUT /api/upload/raw", protect(s.handleUploadRaw))
+	mux.HandleFunc("POST /api/upload/resumable/init", protect(s.handleResumableInit))
+	mux.HandleFunc("GET /api/upload/resumable/{id}", protect(s.handleResumableStatus))
+	mux.HandleFunc("PUT /api/upload/resumable/{id}", protect(s.handleResumableChunk))
+	mux.HandleFunc("POST /api/upload/resumable/{id}/complete", protect(s.handleResumableComplete))
+	mux.HandleFunc("DELETE /api/upload/resumable/{id}", protect(s.handleResumableDelete))
 	mux.HandleFunc("POST /api/upload/folder/init", protect(s.handleFolderInit))
 	mux.HandleFunc("POST /api/upload/folder/complete", protect(s.handleFolderComplete))
 	mux.HandleFunc("GET /api/download", protect(s.handleDownload))
@@ -370,8 +404,26 @@ func withAccessLog(next http.Handler) http.Handler {
 	})
 }
 
-// Serve runs the HTTP server on ln until ctx is canceled.
+// Serve runs the HTTP/HTTPS server on ln until ctx is canceled.
 func (s *Server) Serve(ctx context.Context, ln net.Listener, urls []AddressInfo) error {
+	serveLn := ln
+	if s.opts.HTTPS {
+		var boundIPs []string
+		for _, u := range urls {
+			if u.IP != "" {
+				boundIPs = append(boundIPs, u.IP)
+			}
+		}
+		tm, err := NewTLSManager(s.opts, boundIPs)
+		if err != nil {
+			return err
+		}
+		s.SetTLSHooks(func() (bool, bool, string) {
+			return tm.Mode() != "off", len(tm.CACertPEM()) > 0, tm.FingerprintSHA256()
+		}, tm.CACertPEM)
+		urls = ApplyURLScheme(urls, true)
+		serveLn = newDynamicTLSListener(ln, tm.TLSConfig)
+	}
 	s.SetURLs(urls)
 	srv := &http.Server{
 		Handler:           s.Handler(),
@@ -384,7 +436,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, urls []AddressInfo)
 
 	errCh := make(chan error, 1)
 	go func() {
-		err := srv.Serve(ln)
+		err := srv.Serve(serveLn)
 		if err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
@@ -407,17 +459,21 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, urls []AddressInfo)
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	hostMode := s.isHostRequest(r)
 	authenticated := hostMode || s.auth.IsAuthenticated(r)
+	httpsEnabled, caAvail, tlsFP := s.getTLSInfo()
 	info := map[string]any{
-		"title":         s.opts.Title,
-		"version":       s.opts.Version,
-		"readOnly":      s.opts.ReadOnly,
-		"paused":        s.isPaused(),
-		"dirPaused":     s.isDirPaused(),
-		"allowDelete":   s.opts.AllowDelete,
-		"persist":       s.opts.Persist,
-		"inboxDir":      s.opts.InboxDir,
-		"authRequired":  s.auth.Enabled(),
-		"authenticated": authenticated,
+		"title":          s.opts.Title,
+		"version":        s.opts.Version,
+		"readOnly":       s.opts.ReadOnly,
+		"paused":         s.isPaused(),
+		"dirPaused":      s.isDirPaused(),
+		"allowDelete":    s.opts.AllowDelete,
+		"persist":        s.opts.Persist,
+		"inboxDir":       s.opts.InboxDir,
+		"authRequired":   s.auth.Enabled(),
+		"authenticated":  authenticated,
+		"https":          httpsEnabled,
+		"tlsCaAvailable": caAvail,
+		"tlsFingerprint": tlsFP,
 	}
 	if authenticated {
 		info["urls"] = s.getURLs()
@@ -452,8 +508,29 @@ func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnauthorized, "invalid PIN")
 		return
 	}
-	s.auth.SetCookie(w)
+	s.auth.SetCookieForRequest(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
+}
+
+func (s *Server) handleTLSCACert(w http.ResponseWriter, _ *http.Request) {
+	s.hooksMu.RLock()
+	fn := s.caCertFn
+	s.hooksMu.RUnlock()
+	if fn == nil {
+		writeJSONError(w, http.StatusNotFound, "local root CA certificate is not active")
+		return
+	}
+	pemBytes := fn()
+	if len(pemBytes) == 0 {
+		writeJSONError(w, http.StatusNotFound, "local root CA certificate is not available")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="LanBeam-Local-CA.crt"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pemBytes)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, _ *http.Request) {
@@ -595,6 +672,83 @@ func (s *Server) handlePeerRename(w http.ResponseWriter, r *http.Request) {
 		s.hub.Broadcast("peers", s.hub.Peers())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"peers": s.hub.Peers()})
+}
+
+const maxRTCSignalBodyBytes = 64 * 1024
+
+var allowedRTCSignalTypes = map[string]bool{
+	"invite":    true,
+	"accept":    true,
+	"reject":    true,
+	"offer":     true,
+	"answer":    true,
+	"candidate": true,
+	"bye":       true,
+}
+
+func (s *Server) handleRTCSignal(w http.ResponseWriter, r *http.Request) {
+	if s.isPaused() && !isLoopbackRequest(r) {
+		writePausedJSON(w)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRTCSignalBodyBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read signaling body")
+		return
+	}
+	if len(raw) > maxRTCSignalBodyBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "signaling payload too large (max 64KB)")
+		return
+	}
+	var req struct {
+		From    string          `json:"from"`
+		To      string          `json:"to"`
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	req.From = strings.TrimSpace(req.From)
+	req.To = strings.TrimSpace(req.To)
+	req.Type = strings.TrimSpace(req.Type)
+	if req.From == "" || req.To == "" || req.From == req.To {
+		writeJSONError(w, http.StatusBadRequest, "invalid signaling sender or recipient")
+		return
+	}
+	if !allowedRTCSignalTypes[req.Type] {
+		writeJSONError(w, http.StatusBadRequest, "unsupported signaling message type")
+		return
+	}
+	fromPeer, ok := s.hub.PeerByID(req.From)
+	if !ok {
+		writeJSONError(w, http.StatusForbidden, "unknown signaling sender")
+		return
+	}
+	reqIP := clientIP(r)
+	if fromPeer.IP != "" && reqIP != "" && fromPeer.IP != reqIP {
+		writeJSONError(w, http.StatusForbidden, "signaling sender IP mismatch")
+		return
+	}
+	if _, ok := s.hub.PeerByID(req.To); !ok {
+		writeJSONError(w, http.StatusNotFound, "target peer is offline")
+		return
+	}
+	envelope := map[string]any{
+		"from":     fromPeer.ID,
+		"fromName": fromPeer.Name,
+		"fromIP":   fromPeer.IP,
+		"to":       req.To,
+		"type":     req.Type,
+		"payload":  req.Payload,
+		"sentAt":   time.Now(),
+	}
+	if !s.hub.SendToPeer(req.To, "rtc.signal", envelope) {
+		writeJSONError(w, http.StatusNotFound, "target peer unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListMessages(w http.ResponseWriter, _ *http.Request) {
