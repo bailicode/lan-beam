@@ -1632,6 +1632,14 @@ func TestEmbeddedWebUIPerformanceGuardrails(t *testing.T) {
 	if !strings.Contains(css, "content-visibility: auto;") {
 		t.Errorf("embedded style.css missing content-visibility: auto optimization")
 	}
+	if strings.Contains(css, "@import url(") || strings.Contains(css, "fonts.googleapis.com") {
+		t.Errorf("embedded style.css must not load external font CDNs (pure LAN offline guarantee)")
+	}
+	for _, token := range []string{"#FAFAFA", "#E5E5E5", "#2563EB", "#08090A", "#0F1011", "#23252A", "#5E6AD2"} {
+		if !strings.Contains(css, token) {
+			t.Errorf("embedded style.css missing Dub/Linear theme token %q", token)
+		}
+	}
 
 	appBytes, err := webFS.ReadFile("web/app.js")
 	if err != nil {
