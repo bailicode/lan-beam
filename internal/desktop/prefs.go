@@ -36,6 +36,7 @@ type StoragePaths struct {
 	BaseDir        string
 	PrefsPath      string
 	WebViewDataDir string
+	TLSDir         string
 }
 
 var prefsMu sync.Mutex
@@ -70,9 +71,17 @@ type Preferences struct {
 	TrayIdleMinutes           int    `json:"trayIdleMinutes,omitempty"`
 	Title                     string `json:"title,omitempty"`
 	Language                  string `json:"language,omitempty"`
+	HTTPS                     bool   `json:"https,omitempty"`
+	TLSCertFile               string `json:"tlsCertFile,omitempty"`
+	TLSKeyFile                string `json:"tlsKeyFile,omitempty"`
 	WindowWidth               int    `json:"windowWidth,omitempty"`
 	WindowHeight              int    `json:"windowHeight,omitempty"`
 	WindowMaximized           bool   `json:"windowMaximized,omitempty"`
+	AutoUpdateDisabled        bool   `json:"autoUpdateDisabled,omitempty"`
+	SkippedUpdateVersion      string `json:"skippedUpdateVersion,omitempty"`
+	LastUpdateCheckAt         int64  `json:"lastUpdateCheckAt,omitempty"`
+	UpdateCheckDay            string `json:"updateCheckDay,omitempty"`
+	UpdateCheckCountToday     int    `json:"updateCheckCountToday,omitempty"`
 }
 
 // ScaleDIP converts device-independent pixels (96 DPI) to physical pixels at dpi.
@@ -180,6 +189,14 @@ func (p *Preferences) ApplyOptions(opts share.Options) {
 	p.TrayIdleMinutes = opts.TrayIdleMinutes
 	p.Title = opts.Title
 	p.Language = opts.Language
+	p.HTTPS = opts.HTTPS
+	p.TLSCertFile = opts.TLSCertFile
+	p.TLSKeyFile = opts.TLSKeyFile
+	p.AutoUpdateDisabled = opts.AutoUpdateDisabled
+	p.SkippedUpdateVersion = opts.SkippedUpdateVersion
+	p.LastUpdateCheckAt = opts.LastUpdateCheckAt
+	p.UpdateCheckDay = opts.UpdateCheckDay
+	p.UpdateCheckCountToday = opts.UpdateCheckCountToday
 }
 
 // UpdatePreferences atomically loads, mutates, and persists preferences under a mutex.
@@ -277,10 +294,12 @@ func ResolveStoragePathsForExecutable(exePath string, forcePortable bool, userCo
 			BaseDir:        baseDir,
 			PrefsPath:      filepath.Join(dataDir, "config.json"),
 			WebViewDataDir: filepath.Join(dataDir, "WebView2"),
+			TLSDir:         filepath.Join(dataDir, "tls"),
 		}
 	}
 
 	var prefsPath string
+	var tlsDir string
 	if strings.TrimSpace(userConfigDir) != "" {
 		preferred := filepath.Join(userConfigDir, "LanBeam", "config.json")
 		legacy := filepath.Join(userConfigDir, "LANBeam", "config.json")
@@ -289,6 +308,7 @@ func ResolveStoragePathsForExecutable(exePath string, forcePortable bool, userCo
 		} else {
 			prefsPath = preferred
 		}
+		tlsDir = filepath.Join(userConfigDir, "LanBeam", "tls")
 	}
 	var webViewDir string
 	if strings.TrimSpace(userCacheDir) != "" {
@@ -299,6 +319,7 @@ func ResolveStoragePathsForExecutable(exePath string, forcePortable bool, userCo
 		BaseDir:        "",
 		PrefsPath:      prefsPath,
 		WebViewDataDir: webViewDir,
+		TLSDir:         tlsDir,
 	}
 }
 
@@ -373,6 +394,14 @@ func PreferencesFromOptions(opts share.Options) Preferences {
 		TrayIdleMinutes:           opts.TrayIdleMinutes,
 		Title:                     opts.Title,
 		Language:                  opts.Language,
+		HTTPS:                     opts.HTTPS,
+		TLSCertFile:               opts.TLSCertFile,
+		TLSKeyFile:                opts.TLSKeyFile,
+		AutoUpdateDisabled:        opts.AutoUpdateDisabled,
+		SkippedUpdateVersion:      opts.SkippedUpdateVersion,
+		LastUpdateCheckAt:         opts.LastUpdateCheckAt,
+		UpdateCheckDay:            opts.UpdateCheckDay,
+		UpdateCheckCountToday:     opts.UpdateCheckCountToday,
 	}
 }
 

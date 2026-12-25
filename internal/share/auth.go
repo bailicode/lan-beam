@@ -80,11 +80,17 @@ func (a *Authenticator) IsAuthenticated(r *http.Request) bool {
 
 // SetCookie writes the authenticated HttpOnly cookie.
 func (a *Authenticator) SetCookie(w http.ResponseWriter) {
+	a.SetCookieForRequest(w, nil)
+}
+
+// SetCookieForRequest writes the authenticated HttpOnly cookie, marking Secure when served over TLS.
+func (a *Authenticator) SetCookieForRequest(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     authCookieName,
 		Value:    a.token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   r != nil && r.TLS != nil,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   86400 * 7,
 	})

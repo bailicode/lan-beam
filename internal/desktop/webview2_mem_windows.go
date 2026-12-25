@@ -3,11 +3,13 @@
 package desktop
 
 import (
+	"errors"
 	"os"
 	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
@@ -48,7 +50,13 @@ type comWebView19 struct {
 // webView2BrowserArgs returns Chromium flags tuned for minimal memory footprint
 // while keeping local HTTP/SSE, drag-and-drop, clipboard, and rendering stable.
 func webView2BrowserArgs() []string {
-	return []string{
+	return webView2BrowserArgsWithSPKI(nil)
+}
+
+// webView2BrowserArgsWithSPKI appends --ignore-certificate-errors-spki-list strictly pinned
+// to LanBeam's own TLS SPKI SHA-256 Base64 hashes (never disabling TLS checks globally).
+func webView2BrowserArgsWithSPKI(spkiHashes []string) []string {
+	args := []string{
 		"--disable-background-networking",
 		"--disable-component-update",
 		"--disable-sync",
@@ -74,6 +82,20 @@ func webView2BrowserArgs() []string {
 		"--js-flags=--optimize-for-size",
 		"--disable-features=BackForwardCache,PaintHolding,OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,msEdgeMouseGestureDefaultEnabled,msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,IsolateOrigins,site-per-process",
 	}
+	var clean []string
+	seen := make(map[string]bool, len(spkiHashes))
+	for _, h := range spkiHashes {
+		s := strings.TrimSpace(h)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		clean = append(clean, s)
+	}
+	if len(clean) > 0 {
+		args = append(args, "--ignore-certificate-errors-spki-list="+strings.Join(clean, ","))
+	}
+	return args
 }
 
 func configureWebViewLowMemSettings(cr *edge.Chromium) {
@@ -235,6 +257,42 @@ func trimWebViewProcessTree(browserPID uint32) {
 	for _, pid := range collectProcessTreePIDs(browserPID) {
 		trimProcessWorkingSet(pid)
 	}
+}
+
+func isProcessAlive(pid uint32) bool {
+	if pid == 0 {
+		return false
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return code == stillActive
+}
+
+// waitProcessExit blocks until pid exits or timeout elapses.
+// Returns true when pid is 0 or confirmed exited before timeout.
+func waitProcessExit(pid uint32, timeout time.Duration) bool {
+	if pid == 0 {
+		return true
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return !isProcessAlive(pid)
+	}
+	defer windows.CloseHandle(h)
+	ms := uint32(windows.INFINITE)
+	if timeout >= 0 {
+		ms = uint32(timeout.Milliseconds())
+	}
+	ev, waitErr := windows.WaitForSingleObject(h, ms)
+	return waitErr == nil && ev == windows.WAIT_OBJECT_0
 }
 
 // TrimOwnMemory runs Go GC, releases unused spans to the OS, and trims the process working set.

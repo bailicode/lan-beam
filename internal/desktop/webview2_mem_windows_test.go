@@ -47,5 +47,18 @@ func TestWebView2LowMemoryArgsAndGUID(t *testing.T) {
 	if got := collectProcessTreePIDs(0); len(got) != 0 {
 		t.Fatalf("collectProcessTreePIDs(0) = %v, want empty", got)
 	}
+	spkiArgs := webView2BrowserArgsWithSPKI([]string{"abc123==", "def456==", "abc123=="})
+	foundPin := false
+	for _, a := range spkiArgs {
+		if a == "--ignore-certificate-errors-spki-list=abc123==,def456==" {
+			foundPin = true
+		}
+		if a == "--ignore-certificate-errors" {
+			t.Fatalf("must never globally disable TLS verification")
+		}
+	}
+	if !foundPin {
+		t.Fatalf("expected deduplicated SPKI pin arg, got %v", spkiArgs)
+	}
 	TrimOwnMemory()
 }

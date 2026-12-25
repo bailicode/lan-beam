@@ -131,6 +131,9 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		if cleanRel == "" && strings.EqualFold(name, MetaDirName) {
 			continue
 		}
+		if isInternalUploadTempName(name) {
+			continue
+		}
 		if query != "" && !strings.Contains(strings.ToLower(name), query) {
 			continue
 		}
@@ -724,6 +727,10 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
 		return
 	}
+	if isInternalUploadTempName(path.Base(cleanRel)) {
+		writeJSONError(w, http.StatusNotFound, "file not found")
+		return
+	}
 	f, err := os.Open(absPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -783,6 +790,10 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.isDirBlockedForRequest(r) && !s.isStreamAccessiblePath(cleanRel) {
 		writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
+		return
+	}
+	if isInternalUploadTempName(path.Base(cleanRel)) {
+		writeJSONError(w, http.StatusNotFound, "file not found")
 		return
 	}
 	f, err := os.Open(absPath)
@@ -869,6 +880,10 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 		}
 		if dirBlocked && !s.isStreamAccessiblePath(cleanRel) {
 			writeJSONErrorCode(w, http.StatusServiceUnavailable, "DIR_PAUSED", errDirPausedMsg)
+			return
+		}
+		if isInternalUploadTempName(path.Base(cleanRel)) {
+			writeJSONError(w, http.StatusForbidden, "cannot zip upload temporary file")
 			return
 		}
 		info, err := os.Stat(abs)
@@ -992,6 +1007,9 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
+				return nil
+			}
+			if !d.IsDir() && isInternalUploadTempName(d.Name()) {
 				return nil
 			}
 			// Guard against symlinks pointing outside shared root
@@ -1126,6 +1144,10 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if cleanRel == "" {
 		writeJSONError(w, http.StatusForbidden, "cannot delete shared root directory")
+		return
+	}
+	if isInternalUploadTempName(path.Base(cleanRel)) {
+		writeJSONError(w, http.StatusForbidden, "cannot delete active upload temporary file")
 		return
 	}
 	if _, err := os.Stat(absPath); err != nil {

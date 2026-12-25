@@ -22,7 +22,7 @@ func isTrackableActivityRequest(r *http.Request) bool {
 		return false
 	}
 	switch p {
-	case "/api/events", "/api/info", "/api/host/status":
+	case "/api/events", "/api/info", "/api/host/status", "/api/host/update/status":
 		return false
 	}
 	if strings.HasPrefix(p, "/api/host/") {
@@ -86,6 +86,12 @@ func (m *Manager) rescheduleIdleTimerLocked() {
 		rem = time.Millisecond
 	}
 	m.armIdleTimerLocked(rem)
+}
+
+func (m *Manager) activitySnapshot() (inFlight int, lastActivity time.Time, inTray bool, paused bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.inFlightActivity, m.lastActivity, m.inTray, m.paused
 }
 
 // SetInTray notifies the manager whether the desktop window is currently hidden in the system tray.
