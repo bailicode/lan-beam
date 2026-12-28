@@ -1,0 +1,23 @@
+{
+  "name": "lanbeam-promo-video",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "remotion studio src/index.ts",
+    "bundle": "remotion bundle src/index.ts --out-dir=build",
+    "render": "remotion render build LanBeamPromo out/promo.mp4",
+    "render:nobgm": "remotion render build LanBeamPromo out/promo-nobgm.mp4 --props=props-nobgm.json",
+    "capture": "node scripts/capture-lanbeam.mjs"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.484",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "remotion": "4.0.484"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "puppeteer-core": "^24.0.0",
+    "typescript": "6.0.3"
+  }
+}
