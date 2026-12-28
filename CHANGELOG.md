@@ -11,6 +11,7 @@
 
 ### 界面优化
 - **工作台 UI 全面重设计（`design-taste-frontend`）**：重构配色、字体、分栏与图标体系——亮色采用冷调石板纸面（`#eff1f4` / `#fbfcfd` / `#181c24` 主按钮 / `#0d6268` 强调色），暗色采用建筑石墨（`#111317` / `#181b21` / `#f1efea` 主按钮 / `#45c4bc` 强调色），内嵌离线 `Public Sans` 字体；改为单像素发丝线平铺分栏，全面替换为单色线性 SVG 图标，补齐 `:focus-visible`、无障碍标签、弹窗焦点恢复与 `prefers-reduced-motion` 支持，保持零外部字体 CDN、零 `backdrop-filter` 低内存渲染与全部响应式断点。
+- **Celadon Mineral 主题令牌抽离与暂停页同步（`baili-taste`）**：将设计令牌独立抽离至 `internal/share/web/tokens.css` 并在 `index.html` 中先于 `style.css` 加载，统一亮色（`#EFF3F1` / `#F7FAF8` / `#1F5E63`）与暗色（`#0E1414` / `#171E1E` / `#74CBD2`）配色及暂停页视觉风格，同时在 `scripts/build.bat` 交互式桌面端构建完成后新增一键启动提示。
 
 ## v0.1.0-pre.2 - 2026-12-25
 
