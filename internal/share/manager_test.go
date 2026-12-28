@@ -1621,23 +1621,49 @@ func TestAboutModalAssetsAndExternalOpenAllowlist(t *testing.T) {
 }
 
 func TestEmbeddedWebUIPerformanceGuardrails(t *testing.T) {
+	tokensBytes, err := webFS.ReadFile("web/tokens.css")
+	if err != nil {
+		t.Fatalf("read embedded tokens.css: %v", err)
+	}
+	tokensCSS := string(tokensBytes)
+
 	cssBytes, err := webFS.ReadFile("web/style.css")
 	if err != nil {
 		t.Fatalf("read embedded style.css: %v", err)
 	}
 	css := string(cssBytes)
-	if strings.Contains(css, "backdrop-filter:") {
-		t.Errorf("embedded style.css must not use backdrop-filter (expensive offscreen compositor layers)")
+
+	indexBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	indexHTML := string(indexBytes)
+	tokensIdx := strings.Index(indexHTML, `href="tokens.css"`)
+	styleIdx := strings.Index(indexHTML, `href="style.css"`)
+	if tokensIdx < 0 || styleIdx < 0 || tokensIdx > styleIdx {
+		t.Errorf("embedded index.html must link tokens.css before style.css (tokens=%d style=%d)", tokensIdx, styleIdx)
+	}
+
+	if strings.Contains(tokensCSS, "backdrop-filter:") || strings.Contains(css, "backdrop-filter:") {
+		t.Errorf("embedded CSS must not use backdrop-filter (expensive offscreen compositor layers)")
 	}
 	if !strings.Contains(css, "content-visibility: auto;") {
 		t.Errorf("embedded style.css missing content-visibility: auto optimization")
 	}
-	if strings.Contains(css, "@import url(") || strings.Contains(css, "fonts.googleapis.com") {
-		t.Errorf("embedded style.css must not load external font CDNs (pure LAN offline guarantee)")
+	for name, content := range map[string]string{"tokens.css": tokensCSS, "style.css": css} {
+		if strings.Contains(content, "@import url(") || strings.Contains(content, "fonts.googleapis.com") {
+			t.Errorf("embedded %s must not load external font CDNs (pure LAN offline guarantee)", name)
+		}
+		lower := strings.ToLower(content)
+		for _, forbidden := range []string{"#2563eb", "#3b82f6", "#6366f1", "#4f46e5", "#0f172a"} {
+			if strings.Contains(lower, forbidden) {
+				t.Errorf("embedded %s must not contain forbidden AI-blue/cold-slate hex %q", name, forbidden)
+			}
+		}
 	}
-	for _, token := range []string{"#eff1f4", "#fbfcfd", "#181c24", "#0d6268", "#111317", "#181b21", "#45c4bc", "Public Sans"} {
-		if !strings.Contains(css, token) {
-			t.Errorf("embedded style.css missing design-taste-frontend theme token %q", token)
+	for _, token := range []string{"#EFF3F1", "#F7FAF8", "#1E2A2B", "#1F5E63", "#182425", "#0E1414", "#171E1E", "#F4EEE4", "#74CBD2", "Public Sans"} {
+		if !strings.Contains(tokensCSS, token) {
+			t.Errorf("embedded tokens.css missing baili-taste Celadon Mineral token %q", token)
 		}
 	}
 

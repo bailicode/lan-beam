@@ -1272,40 +1272,42 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
   <style>
     :root {
       color-scheme: light;
-      --bg: #eff1f4;
-      --surface: #fbfcfd;
-      --border: #dce1e7;
-      --text: #15181f;
-      --text-muted: #4f5562;
-      --primary: #0d6268;
-      --action-bg: #181c24;
-      --action-bg-hover: #2b313e;
-      --action-fg: #fbfcfd;
-      --warning: #92400e;
-      --warning-soft: rgba(146, 64, 14, 0.10);
-      --shadow-md: 0 10px 28px rgba(21, 24, 31, 0.12);
-      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", Roboto, sans-serif;
+      --bg: #EFF3F1;
+      --surface: #F7FAF8;
+      --border: rgba(30, 42, 43, 0.24);
+      --text: #1E2A2B;
+      --text-muted: #4E5F60;
+      --primary: #1F5E63;
+      --action-bg: #1F5E63;
+      --action-bg-hover: #184B4F;
+      --action-fg: #F7FAF8;
+      --warning: #825718;
+      --warning-soft: rgba(130, 87, 24, 0.11);
+      --shadow-sm: 0 2px 10px rgba(30, 42, 43, 0.08);
+      --shadow-md: 0 14px 36px -14px rgba(30, 42, 43, 0.18);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
     }
     :root:lang(ja) {
-      --font: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Segoe UI", Roboto, sans-serif;
+      --font: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Segoe UI", sans-serif;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         color-scheme: dark;
-        --bg: #111317;
-        --surface: #181b21;
-        --border: #282c36;
-        --text: #f1efea;
-        --text-muted: #9fa4af;
-        --primary: #45c4bc;
-        --action-bg: #f1efea;
-        --action-bg-hover: #dfdcd5;
-        --action-fg: #121418;
-        --warning: #f2b441;
-        --warning-soft: rgba(242, 180, 65, 0.14);
-        --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.55);
+        --bg: #0E1414;
+        --surface: #171E1E;
+        --border: rgba(244, 238, 228, 0.26);
+        --text: #F4EEE4;
+        --text-muted: #A5B5B4;
+        --primary: #74CBD2;
+        --action-bg: #74CBD2;
+        --action-bg-hover: #92DBE0;
+        --action-fg: #071615;
+        --warning: #E0AE5D;
+        --warning-soft: rgba(224, 174, 93, 0.14);
+        --shadow-sm: 0 2px 12px rgba(5, 2, 10, 0.36);
+        --shadow-md: 0 18px 42px -14px rgba(4, 2, 8, 0.62);
       }
-      .logo-wrap { border-radius: 13px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
+      .logo-wrap { border-radius: 13px; box-shadow: inset 0 0 0 1px rgba(244, 238, 228, 0.16); }
     }
     *, *::before, *::after { box-sizing: border-box; }
     @media (prefers-reduced-motion: reduce) {

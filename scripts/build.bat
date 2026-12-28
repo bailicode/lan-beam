@@ -84,7 +84,22 @@ if not "%BUILD_ERR%"=="0" (
     goto :fail
 )
 call :print_size "%OUT_DIR%\%APP_NAME%.exe"
+if "%INTERACTIVE%"=="1" goto :prompt_run_desktop
 goto :done
+
+:prompt_run_desktop
+echo.
+set "RUN_NOW="
+set /p "RUN_NOW=Launch %OUT_DIR%\%APP_NAME%.exe now? [Y/n] (Enter=Yes): "
+if not defined RUN_NOW set "RUN_NOW=Y"
+if /i "%RUN_NOW%"=="Y" goto :launch_desktop
+if /i "%RUN_NOW%"=="YES" goto :launch_desktop
+exit /b 0
+
+:launch_desktop
+echo [RUN] Launching %OUT_DIR%\%APP_NAME%.exe ...
+start "" "%CD%\%OUT_DIR%\%APP_NAME%.exe"
+exit /b 0
 
 :do_cli
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"

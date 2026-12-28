@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-world="celadon" data-type="studio" data-density="compact">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -7,6 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="logo.svg" />
   <link rel="alternate icon" type="image/x-icon" href="favicon.ico" />
   <link rel="stylesheet" href="font.css" />
+  <link rel="stylesheet" href="tokens.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -181,29 +182,31 @@
         </div>
 
         <div id="composer" class="composer">
-          <div class="composer-toolbar">
-            <button id="btn-pick-files" type="button" class="tool-btn" data-i18n-title="composer.pickFilesTitle" title="选择任意文件或软件安装包">
-              <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
-              <span data-i18n="composer.pickFiles">文件</span>
-            </button>
-            <button id="btn-pick-images" type="button" class="tool-btn" data-i18n-title="composer.pickImagesTitle" title="选择或拍摄图片">
-              <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
-              <span data-i18n="composer.pickImages">图片</span>
-            </button>
-            <button id="btn-pick-folder" type="button" class="tool-btn" data-i18n-title="composer.pickFolderTitle" title="选择并上传整个目录">
-              <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-              <span data-i18n="composer.pickFolder">文件夹</span>
-            </button>
-            <button id="btn-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false" data-i18n-title="composer.sensitiveTitle" title="开启后本条消息将以 **** 隐藏显示，复制仍保留完整原文">
-              <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-              <span data-i18n="composer.sensitive">密文</span>
-            </button>
-            <span class="composer-hint hide-xs" data-i18n="composer.hint">Ctrl+V 贴截图 · Enter 发送 · Shift+Enter 换行</span>
-          </div>
-          <div class="composer-input-row">
+          <div class="composer-box">
             <textarea id="msg-input" rows="2" enterkeyhint="send" data-i18n-placeholder="composer.placeholder" data-i18n-aria-label="composer.placeholder" placeholder="输入文字、链接或代码片段..." aria-label="输入文字、链接或代码片段..."></textarea>
-            <button id="btn-send" class="btn btn-primary send-btn" data-i18n="composer.send">发送</button>
+            <div class="composer-footer">
+              <div class="composer-toolbar">
+                <button id="btn-pick-files" type="button" class="tool-btn" data-i18n-title="composer.pickFilesTitle" title="选择任意文件或软件安装包">
+                  <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+                  <span data-i18n="composer.pickFiles">文件</span>
+                </button>
+                <button id="btn-pick-images" type="button" class="tool-btn" data-i18n-title="composer.pickImagesTitle" title="选择或拍摄图片">
+                  <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+                  <span data-i18n="composer.pickImages">图片</span>
+                </button>
+                <button id="btn-pick-folder" type="button" class="tool-btn" data-i18n-title="composer.pickFolderTitle" title="选择并上传整个目录">
+                  <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                  <span data-i18n="composer.pickFolder">文件夹</span>
+                </button>
+                <button id="btn-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false" data-i18n-title="composer.sensitiveTitle" title="开启后本条消息将以 **** 隐藏显示，复制仍保留完整原文">
+                  <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                  <span data-i18n="composer.sensitive">密文</span>
+                </button>
+              </div>
+              <button id="btn-send" class="btn btn-primary send-btn" data-i18n="composer.send">发送</button>
+            </div>
           </div>
+          <div class="composer-hint hide-xs" data-i18n="composer.hint">Ctrl+V 贴截图 · Enter 发送 · Shift+Enter 换行</div>
         </div>
       </section>
 
@@ -727,21 +730,23 @@
         <div id="p2p-transfers-list" class="p2p-transfers-list"></div>
       </div>
       <div class="p2p-composer">
-        <div class="composer-toolbar">
-          <button id="p2p-pick-file-btn" type="button" class="tool-btn">
-            <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
-            <span data-i18n="p2p.pickFile">直传文件</span>
-          </button>
-          <button id="p2p-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false" data-i18n-title="composer.sensitiveTitle" title="开启后本条消息将以 **** 隐藏显示，复制仍保留完整原文">
-            <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-            <span data-i18n="composer.sensitive">密文</span>
-          </button>
-          <span class="composer-hint hide-xs" data-i18n="p2p.composerHint">Enter 发送 · 数据不经服务端</span>
-        </div>
-        <div class="composer-input-row">
+        <div class="composer-box">
           <textarea id="p2p-msg-input" rows="2" data-i18n-placeholder="p2p.composerPlaceholder" data-i18n-aria-label="p2p.composerPlaceholder" placeholder="发送点对点加密私聊消息..." aria-label="发送点对点加密私聊消息..."></textarea>
-          <button id="p2p-send-btn" type="button" class="btn btn-primary send-btn" data-i18n="composer.send">发送</button>
+          <div class="composer-footer">
+            <div class="composer-toolbar">
+              <button id="p2p-pick-file-btn" type="button" class="tool-btn">
+                <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+                <span data-i18n="p2p.pickFile">直传文件</span>
+              </button>
+              <button id="p2p-toggle-sensitive" type="button" class="tool-btn" aria-pressed="false" data-i18n-title="composer.sensitiveTitle" title="开启后本条消息将以 **** 隐藏显示，复制仍保留完整原文">
+                <svg class="ui-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                <span data-i18n="composer.sensitive">密文</span>
+              </button>
+            </div>
+            <button id="p2p-send-btn" type="button" class="btn btn-primary send-btn" data-i18n="composer.send">发送</button>
+          </div>
         </div>
+        <div class="composer-hint hide-xs" data-i18n="p2p.composerHint">Enter 发送 · 数据不经服务端</div>
       </div>
     </div>
   </div>

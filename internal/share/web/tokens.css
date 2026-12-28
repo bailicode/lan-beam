@@ -1,0 +1,178 @@
+/* baili-taste — 青瓷天青 (Celadon Mineral) Light & Dark Material Token System
+ * Light: ink / bg 13.20:1 · accent-ink / accent 7.04:1 · flip-ink / flip-bg 14.34:1 (18/18 WCAG AA/AAA)
+ * Dark:  ink / bg 16.12:1 · accent-ink / accent 9.88:1 · flip-ink / flip-bg 14.87:1 (18/18 WCAG AA/AAA)
+ * 100% offline: uses bundled Public Sans + system CJK/Japanese stacks (no external CDN).
+ */
+
+/* Block 1: Light Celadon Mineral (青瓷天青) */
+:root {
+  --world-name: "Celadon Mineral";
+  --world-label: "青瓷天青";
+  --color-scheme: light;
+  color-scheme: light;
+
+  /* Core material grounds */
+  --bg: #EFF3F1;
+  --surface: #F7FAF8;
+  --raised: #E1E9E5;
+
+  /* Tinted inks (never #000000 or #FFFFFF) */
+  --ink: #1E2A2B;
+  --muted: #4E5F60;
+
+  /* Material accents & semantic states */
+  --accent: #1F5E63;
+  --accent-ink: #F7FAF8;
+  --secondary: #2E5F47;
+  --warn: #825718;
+  --danger: #9A2F32;
+
+  /* Polarity-flip band (glazed dark celadon dock) */
+  --flip-bg: #182425;
+  --flip-surface: #223132;
+  --flip-ink: #EFF4F2;
+  --flip-muted: #BDCCCB;
+  --flip-accent: #E0C394;
+  --flip-accent-ink: #152021;
+
+  /* Typography & rhythm (studio + compact, 100% offline) */
+  --font-display: "Public Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-sans: "Public Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --body-leading: 1.72;
+  --display-tracking: -0.03em;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --space-section: clamp(2.4rem, 4vw, 3.6rem);
+  --space-card: clamp(0.95rem, 1.5vw, 1.3rem);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root:lang(ja) {
+  --font-display: "Public Sans", -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-sans: "Public Sans", -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+}
+
+/* Block 2: Light derived optical tokens (re-evaluates cleanly on nested [data-world]) */
+:root, [data-world] {
+  --line: color-mix(in srgb, var(--ink) 12%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 24%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  --accent-line: color-mix(in srgb, var(--accent) 30%, transparent);
+  --secondary-soft: color-mix(in srgb, var(--secondary) 11%, var(--surface));
+  --warn-soft: color-mix(in srgb, var(--warn) 11%, var(--surface));
+  --danger-soft: color-mix(in srgb, var(--danger) 11%, var(--surface));
+  --glass: color-mix(in srgb, var(--surface) 84%, transparent);
+  --flip-line: color-mix(in srgb, var(--flip-ink) 15%, transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 52%, transparent);
+  /* Tinted shadows & scrim derived from own ink (zero dead gray) */
+  --shadow-color: color-mix(in srgb, var(--ink) 12%, transparent);
+  --shadow-sm: 0 2px 10px color-mix(in srgb, var(--ink) 7%, transparent);
+  --shadow-md: 0 14px 36px -14px color-mix(in srgb, var(--ink) 18%, transparent);
+  --shadow-lg: 0 28px 60px -22px color-mix(in srgb, var(--ink) 24%, transparent);
+  --backdrop: color-mix(in srgb, var(--ink) 40%, transparent);
+}
+
+/* Block 3: Dark Celadon Mineral via OS preference */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --world-name: "Celadon Mineral Dark";
+    --world-label: "青瓷天青 · 暗夜";
+    --color-scheme: dark;
+    color-scheme: dark;
+
+    /* Core material grounds */
+    --bg: #0E1414;
+    --surface: #171E1E;
+    --raised: #222929;
+
+    /* Tinted inks (never #000000 or #FFFFFF) */
+    --ink: #F4EEE4;
+    --muted: #A5B5B4;
+
+    /* Material accents & semantic states */
+    --accent: #74CBD2;
+    --accent-ink: #071615;
+    --secondary: #8BC09C;
+    --warn: #E0AE5D;
+    --danger: #EF8A82;
+
+    /* Polarity-flip band (warm archival bone paper) */
+    --flip-bg: #F4EEE4;
+    --flip-surface: #FEF9F4;
+    --flip-ink: #0F1E1D;
+    --flip-muted: #465655;
+    --flip-accent: #006268;
+    --flip-accent-ink: #FBF8F3;
+
+    /* Dark derived optical tokens */
+    --line: color-mix(in srgb, var(--ink) 13%, transparent);
+    --line-strong: color-mix(in srgb, var(--ink) 26%, transparent);
+    --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
+    --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
+    --secondary-soft: color-mix(in srgb, var(--secondary) 14%, var(--surface));
+    --warn-soft: color-mix(in srgb, var(--warn) 14%, var(--surface));
+    --danger-soft: color-mix(in srgb, var(--danger) 14%, var(--surface));
+    --glass: color-mix(in srgb, var(--surface) 84%, transparent);
+    --flip-line: color-mix(in srgb, var(--flip-ink) 15%, transparent);
+    --focus-ring: color-mix(in srgb, var(--accent) 52%, transparent);
+    /* Dark-mode shadows & scrim anchor to deep obsidian (NEVER light --ink) */
+    --shadow-color: rgba(6, 3, 10, 0.55);
+    --shadow-sm: 0 2px 12px rgba(5, 2, 10, 0.36);
+    --shadow-md: 0 18px 42px -14px rgba(4, 2, 8, 0.62);
+    --shadow-lg: 0 30px 68px -20px rgba(3, 1, 7, 0.78);
+    --backdrop: rgba(6, 3, 10, 0.62);
+  }
+}
+
+/* Block 4: Dark Celadon Mineral via explicit theme / world attribute */
+[data-theme="dark"], [data-world="celadon-dark"] {
+  --world-name: "Celadon Mineral Dark";
+  --world-label: "青瓷天青 · 暗夜";
+  --color-scheme: dark;
+  color-scheme: dark;
+
+  /* Core material grounds */
+  --bg: #0E1414;
+  --surface: #171E1E;
+  --raised: #222929;
+
+  /* Tinted inks (never #000000 or #FFFFFF) */
+  --ink: #F4EEE4;
+  --muted: #A5B5B4;
+
+  /* Material accents & semantic states */
+  --accent: #74CBD2;
+  --accent-ink: #071615;
+  --secondary: #8BC09C;
+  --warn: #E0AE5D;
+  --danger: #EF8A82;
+
+  /* Polarity-flip band (warm archival bone paper) */
+  --flip-bg: #F4EEE4;
+  --flip-surface: #FEF9F4;
+  --flip-ink: #0F1E1D;
+  --flip-muted: #465655;
+  --flip-accent: #006268;
+  --flip-accent-ink: #FBF8F3;
+
+  /* Dark derived optical tokens */
+  --line: color-mix(in srgb, var(--ink) 13%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 26%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
+  --secondary-soft: color-mix(in srgb, var(--secondary) 14%, var(--surface));
+  --warn-soft: color-mix(in srgb, var(--warn) 14%, var(--surface));
+  --danger-soft: color-mix(in srgb, var(--danger) 14%, var(--surface));
+  --glass: color-mix(in srgb, var(--surface) 84%, transparent);
+  --flip-line: color-mix(in srgb, var(--flip-ink) 15%, transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 52%, transparent);
+  /* Dark-mode shadows & scrim anchor to deep obsidian (NEVER light --ink) */
+  --shadow-color: rgba(6, 3, 10, 0.55);
+  --shadow-sm: 0 2px 12px rgba(5, 2, 10, 0.36);
+  --shadow-md: 0 18px 42px -14px rgba(4, 2, 8, 0.62);
+  --shadow-lg: 0 30px 68px -20px rgba(3, 1, 7, 0.78);
+  --backdrop: rgba(6, 3, 10, 0.62);
+}
