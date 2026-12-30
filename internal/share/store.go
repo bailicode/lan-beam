@@ -30,6 +30,7 @@ type Message struct {
 	Type        string       `json:"type"` // "text" | "file" | "folder" | "mixed"
 	Sender      string       `json:"sender"`
 	SenderIP    string       `json:"senderIP"`
+	ClientID    string       `json:"clientId,omitempty"`
 	Text        string       `json:"text,omitempty"`
 	Sensitive   bool         `json:"sensitive,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
@@ -69,6 +70,21 @@ func NewMessageStore(rootDir string, persist bool) (*MessageStore, error) {
 	return s, nil
 }
 
+// SetPersistence updates the history file location and persistence flag of an
+// existing store so hot config reloads keep the live messages in memory while
+// honoring the latest storage root and persist setting.
+func (s *MessageStore) SetPersistence(storageRoot string, persist bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nextFile := filepath.Join(storageRoot, MetaDirName, "history.json")
+	changed := s.persist != persist || s.historyFile != nextFile
+	s.persist = persist
+	s.historyFile = nextFile
+	if changed && persist {
+		_ = s.saveLocked()
+	}
+}
+
 // Add appends a message, assigns ID and timestamp if missing, and persists if enabled.
 func (s *MessageStore) Add(msg Message) (Message, error) {
 	s.mu.Lock()
@@ -102,6 +118,13 @@ func (s *MessageStore) List() []Message {
 
 // Delete removes a single message by ID (does not delete files on disk).
 func (s *MessageStore) Delete(id string) bool {
+	deleted, _ := s.DeleteOwned(id, func(Message) bool { return true })
+	return deleted
+}
+
+// DeleteOwned atomically checks ownership before removing a single message.
+// exists reports whether the ID was present, so callers can distinguish 404 from 403.
+func (s *MessageStore) DeleteOwned(id string, canDelete func(Message) bool) (deleted, exists bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx := -1
@@ -112,7 +135,10 @@ func (s *MessageStore) Delete(id string) bool {
 		}
 	}
 	if idx < 0 {
-		return false
+		return false, false
+	}
+	if canDelete == nil || !canDelete(s.messages[idx]) {
+		return false, true
 	}
 	copy(s.messages[idx:], s.messages[idx+1:])
 	// Zero vacated tail slot so GC can reclaim strings/attachments immediately.
@@ -121,7 +147,7 @@ func (s *MessageStore) Delete(id string) bool {
 	if s.persist {
 		_ = s.saveLocked()
 	}
-	return true
+	return true, true
 }
 
 // Clear removes all stream messages (does not delete files on disk).

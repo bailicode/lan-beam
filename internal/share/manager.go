@@ -40,23 +40,28 @@ type HostActions struct {
 
 // HostConfigPatch describes a partial update to the running server configuration.
 type HostConfigPatch struct {
-	RootDir           *string `json:"rootDir,omitempty"`
-	Host              *string `json:"host,omitempty"`
-	Port              *int    `json:"port,omitempty"`
-	InboxDir          *string `json:"inboxDir,omitempty"`
-	PIN               *string `json:"pin,omitempty"`
-	ReadOnly          *bool   `json:"readOnly,omitempty"`
-	DirPaused         *bool   `json:"dirPaused,omitempty"`
-	AllowDelete       *bool   `json:"allowDelete,omitempty"`
-	Persist           *bool   `json:"persist,omitempty"`
-	TrayIdleAutoPause *bool   `json:"trayIdleAutoPause,omitempty"`
-	TrayIdleMinutes   *int    `json:"trayIdleMinutes,omitempty"`
-	Title             *string `json:"title,omitempty"`
-	Language          *string `json:"language,omitempty"`
-	HTTPS             *bool   `json:"https,omitempty"`
-	TLSCertFile       *string `json:"tlsCertFile,omitempty"`
-	TLSKeyFile        *string `json:"tlsKeyFile,omitempty"`
-	AutoUpdate        *bool   `json:"autoUpdate,omitempty"`
+	RootDir             *string `json:"rootDir,omitempty"`
+	Host                *string `json:"host,omitempty"`
+	Port                *int    `json:"port,omitempty"`
+	InboxDir            *string `json:"inboxDir,omitempty"`
+	InboxCleanupEnabled *bool   `json:"inboxCleanupEnabled,omitempty"`
+	InboxMaxMB          *int    `json:"inboxMaxMB,omitempty"`
+	InboxRetainDays     *int    `json:"inboxRetainDays,omitempty"`
+	PIN                 *string `json:"pin,omitempty"`
+	ReadOnly            *bool   `json:"readOnly,omitempty"`
+	DirPaused           *bool   `json:"dirPaused,omitempty"`
+	NoDirShare          *bool   `json:"noDirShare,omitempty"`
+	AllowDelete         *bool   `json:"allowDelete,omitempty"`
+	Persist             *bool   `json:"persist,omitempty"`
+	ShowSenderIP        *bool   `json:"showSenderIP,omitempty"`
+	TrayIdleAutoPause   *bool   `json:"trayIdleAutoPause,omitempty"`
+	TrayIdleMinutes     *int    `json:"trayIdleMinutes,omitempty"`
+	Title               *string `json:"title,omitempty"`
+	Language            *string `json:"language,omitempty"`
+	HTTPS               *bool   `json:"https,omitempty"`
+	TLSCertFile         *string `json:"tlsCertFile,omitempty"`
+	TLSKeyFile          *string `json:"tlsKeyFile,omitempty"`
+	AutoUpdate          *bool   `json:"autoUpdate,omitempty"`
 }
 
 func (p HostConfigPatch) isLanguageOnly() bool {
@@ -65,11 +70,16 @@ func (p HostConfigPatch) isLanguageOnly() bool {
 		p.Host == nil &&
 		p.Port == nil &&
 		p.InboxDir == nil &&
+		p.InboxCleanupEnabled == nil &&
+		p.InboxMaxMB == nil &&
+		p.InboxRetainDays == nil &&
 		p.PIN == nil &&
 		p.ReadOnly == nil &&
 		p.DirPaused == nil &&
+		p.NoDirShare == nil &&
 		p.AllowDelete == nil &&
 		p.Persist == nil &&
+		p.ShowSenderIP == nil &&
 		p.TrayIdleAutoPause == nil &&
 		p.TrayIdleMinutes == nil &&
 		p.Title == nil &&
@@ -81,67 +91,79 @@ func (p HostConfigPatch) isLanguageOnly() bool {
 
 // HostStatus summarizes the live server state exposed only to the authorized local host UI.
 type HostStatus struct {
-	RootDir           string         `json:"rootDir"`
-	Host              string         `json:"host"`
-	Port              int            `json:"port"`
-	InboxDir          string         `json:"inboxDir"`
-	PIN               string         `json:"pin"`
-	ReadOnly          bool           `json:"readOnly"`
-	AllowDelete       bool           `json:"allowDelete"`
-	Persist           bool           `json:"persist"`
-	TrayIdleAutoPause bool           `json:"trayIdleAutoPause"`
-	TrayIdleMinutes   int            `json:"trayIdleMinutes"`
-	Title             string         `json:"title"`
-	Language          string         `json:"language"`
-	Version           string         `json:"version"`
-	HTTPS             bool           `json:"https"`
-	TLSCertFile       string         `json:"tlsCertFile,omitempty"`
-	TLSKeyFile        string         `json:"tlsKeyFile,omitempty"`
-	TLSMode           string         `json:"tlsMode"`
-	TLSFingerprint    string         `json:"tlsFingerprint,omitempty"`
-	TLSCAAvailable    bool           `json:"tlsCaAvailable"`
-	Paused            bool           `json:"paused"`
-	DirPaused         bool           `json:"dirPaused"`
-	URLs              []AddressInfo  `json:"urls"`
-	PrimaryURL        string         `json:"primaryUrl"`
-	BoundIPs          []string       `json:"boundIps,omitempty"`
-	Firewall          FirewallReport `json:"firewall"`
-	CanPickFolder     bool           `json:"canPickFolder"`
-	CanOpenFolder     bool           `json:"canOpenFolder"`
-	CanAllowFW        bool           `json:"canAllowFirewall"`
-	AutoUpdate        bool           `json:"autoUpdate"`
+	RootDir             string         `json:"rootDir"`
+	Host                string         `json:"host"`
+	Port                int            `json:"port"`
+	InboxDir            string         `json:"inboxDir"`
+	InboxCleanupEnabled bool           `json:"inboxCleanupEnabled"`
+	InboxMaxMB          int            `json:"inboxMaxMB"`
+	InboxRetainDays     int            `json:"inboxRetainDays"`
+	PIN                 string         `json:"pin"`
+	ReadOnly            bool           `json:"readOnly"`
+	AllowDelete         bool           `json:"allowDelete"`
+	Persist             bool           `json:"persist"`
+	ShowSenderIP        bool           `json:"showSenderIP"`
+	TrayIdleAutoPause   bool           `json:"trayIdleAutoPause"`
+	TrayIdleMinutes     int            `json:"trayIdleMinutes"`
+	Title               string         `json:"title"`
+	Language            string         `json:"language"`
+	Version             string         `json:"version"`
+	HTTPS               bool           `json:"https"`
+	TLSCertFile         string         `json:"tlsCertFile,omitempty"`
+	TLSKeyFile          string         `json:"tlsKeyFile,omitempty"`
+	TLSMode             string         `json:"tlsMode"`
+	TLSFingerprint      string         `json:"tlsFingerprint,omitempty"`
+	TLSCAAvailable      bool           `json:"tlsCaAvailable"`
+	Paused              bool           `json:"paused"`
+	DirPaused           bool           `json:"dirPaused"`
+	NoDirShare          bool           `json:"noDirShare"`
+	URLs                []AddressInfo  `json:"urls"`
+	PrimaryURL          string         `json:"primaryUrl"`
+	BoundIPs            []string       `json:"boundIps,omitempty"`
+	Firewall            FirewallReport `json:"firewall"`
+	CanPickFolder       bool           `json:"canPickFolder"`
+	CanOpenFolder       bool           `json:"canOpenFolder"`
+	CanAllowFW          bool           `json:"canAllowFirewall"`
+	AutoUpdate          bool           `json:"autoUpdate"`
 }
 
 // Manager supervises a live LANBeam Server with hot-reloadable config and loopback-only host controls.
 type Manager struct {
-	mu               sync.RWMutex
-	opts             Options
-	server           *Server
-	serverHandler    http.Handler
-	httpSrv          *http.Server
-	tlsMgr           *TLSManager
-	listeners        map[string]net.Listener
-	boundOrder       []string
-	port             int
-	urls             []AddressInfo
-	fw               FirewallReport
-	paused           bool
-	dirPaused        bool
-	inTray           bool
-	inFlightActivity int
-	lastActivity     time.Time
-	idleTimer        *time.Timer
-	idleTimerGen     uint64
-	nowFn            func() time.Time
-	idleUnit         time.Duration
-	hostToken        string
-	enableHostAPI    bool
-	actions          HostActions
-	statusHook       func(HostStatus)
-	baseCtx          context.Context
-	closed           bool
-	exePath          string
-	updater          *UpdateService
+	mu                 sync.RWMutex
+	opts               Options
+	server             *Server
+	serverHandler      http.Handler
+	httpSrv            *http.Server
+	tlsMgr             *TLSManager
+	listeners          map[string]net.Listener
+	boundOrder         []string
+	port               int
+	urls               []AddressInfo
+	fw                 FirewallReport
+	paused             bool
+	dirPaused          bool
+	inTray             bool
+	inFlightActivity   int
+	lastActivity       time.Time
+	idleTimer          *time.Timer
+	idleTimerGen       uint64
+	nowFn              func() time.Time
+	idleUnit           time.Duration
+	hostToken          string
+	enableHostAPI      bool
+	actions            HostActions
+	statusHook         func(HostStatus)
+	baseCtx            context.Context
+	closed             bool
+	exePath            string
+	updater            *UpdateService
+	cleanupMu          sync.Mutex
+	cleanupTimer       *time.Timer
+	cleanupGen         uint64
+	cleanupDebounce    *time.Timer
+	cleanupDebounceGen uint64
+	cleanupInterval    time.Duration
+	cleanupStats       InboxCleanupSnapshot
 }
 
 // NewManager creates a Manager with normalized initial options.
@@ -161,7 +183,7 @@ func NewManager(opts Options, enableHostAPI bool, actions HostActions) (*Manager
 	exePath, _ := os.Executable()
 	m := &Manager{
 		opts:          norm,
-		dirPaused:     norm.DirPaused,
+		dirPaused:     norm.DirPaused || norm.NoDirShare,
 		lastActivity:  time.Now(),
 		hostToken:     token,
 		enableHostAPI: enableHostAPI,
@@ -400,8 +422,12 @@ func (m *Manager) HostLocalURL() string {
 	return base + "/"
 }
 
-func (m *Manager) newConfiguredServer(opts Options, urls []AddressInfo, fw FirewallReport, tm *TLSManager) (*Server, error) {
-	srv, err := NewServer(opts)
+func (m *Manager) newConfiguredServer(opts Options, urls []AddressInfo, fw FirewallReport, tm *TLSManager, prev *Server) (*Server, error) {
+	var store *MessageStore
+	if prev != nil {
+		store = prev.store
+	}
+	srv, err := NewServerWithStore(opts, store)
 	if err != nil {
 		return nil, err
 	}
@@ -422,6 +448,7 @@ func (m *Manager) newConfiguredServer(opts Options, urls []AddressInfo, fw Firew
 	if m.enableHostAPI {
 		srv.SetHostHooks(m.isHostAuthorized, m.IsPaused)
 	}
+	srv.SetInboxUploadHook(m.scheduleInboxCleanup)
 	return srv, nil
 }
 
@@ -474,7 +501,7 @@ func (m *Manager) Start(ctx context.Context) (HostStatus, error) {
 	urls := ApplyURLScheme(res.URLs, tm.Mode() != "off")
 	fw := m.diagnoseFirewall(opts.Host, res.Port)
 
-	srv, err := m.newConfiguredServer(opts, urls, fw, tm)
+	srv, err := m.newConfiguredServer(opts, urls, fw, tm, nil)
 	if err != nil {
 		res.Close()
 		return HostStatus{}, err
@@ -510,6 +537,7 @@ func (m *Manager) Start(ctx context.Context) (HostStatus, error) {
 	if m.updater != nil {
 		m.updater.Start(ctx)
 	}
+	m.startInboxCleanupLoop()
 	m.notifyStatusChanged(status)
 	return status, nil
 }
@@ -523,6 +551,7 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	m.stopIdleTimerLocked()
+	m.stopCleanupTimersLocked()
 	updater := m.updater
 	srv := m.server
 	httpSrv := m.httpSrv
@@ -572,36 +601,45 @@ func (m *Manager) statusLocked() HostStatus {
 		tlsFP = m.tlsMgr.FingerprintSHA256()
 		caAvail = len(m.tlsMgr.CACertPEM()) > 0
 	}
+	rootDir := m.opts.RootDir
+	if m.opts.NoDirShare {
+		rootDir = ""
+	}
 	return HostStatus{
-		RootDir:           m.opts.RootDir,
-		Host:              m.opts.Host,
-		Port:              m.port,
-		InboxDir:          m.opts.InboxDir,
-		PIN:               m.opts.PIN,
-		ReadOnly:          m.opts.ReadOnly,
-		AllowDelete:       m.opts.AllowDelete,
-		Persist:           m.opts.Persist,
-		TrayIdleAutoPause: !m.opts.TrayIdleAutoPauseDisabled,
-		TrayIdleMinutes:   m.opts.TrayIdleMinutes,
-		Title:             m.opts.Title,
-		Language:          m.opts.EffectiveLanguage(),
-		Version:           m.opts.Version,
-		HTTPS:             m.opts.HTTPS && tlsMode != "off",
-		TLSCertFile:       m.opts.TLSCertFile,
-		TLSKeyFile:        m.opts.TLSKeyFile,
-		TLSMode:           tlsMode,
-		TLSFingerprint:    tlsFP,
-		TLSCAAvailable:    caAvail,
-		Paused:            m.paused,
-		DirPaused:         m.dirPaused,
-		URLs:              urls,
-		PrimaryURL:        primary,
-		BoundIPs:          append([]string(nil), m.boundOrder...),
-		Firewall:          m.fw,
-		CanPickFolder:     m.actions.PickFolder != nil,
-		CanOpenFolder:     m.actions.OpenFolder != nil,
-		CanAllowFW:        m.actions.AllowFirewall != nil,
-		AutoUpdate:        !m.opts.AutoUpdateDisabled,
+		RootDir:             rootDir,
+		Host:                m.opts.Host,
+		Port:                m.port,
+		InboxDir:            m.opts.InboxDir,
+		InboxCleanupEnabled: !m.opts.InboxCleanupDisabled,
+		InboxMaxMB:          m.opts.InboxMaxMB,
+		InboxRetainDays:     m.opts.InboxRetainDays,
+		PIN:                 m.opts.PIN,
+		ReadOnly:            m.opts.ReadOnly,
+		AllowDelete:         m.opts.AllowDelete,
+		Persist:             m.opts.Persist,
+		ShowSenderIP:        m.opts.ShowSenderIP,
+		TrayIdleAutoPause:   !m.opts.TrayIdleAutoPauseDisabled,
+		TrayIdleMinutes:     m.opts.TrayIdleMinutes,
+		Title:               m.opts.Title,
+		Language:            m.opts.EffectiveLanguage(),
+		Version:             m.opts.Version,
+		HTTPS:               m.opts.HTTPS && tlsMode != "off",
+		TLSCertFile:         m.opts.TLSCertFile,
+		TLSKeyFile:          m.opts.TLSKeyFile,
+		TLSMode:             tlsMode,
+		TLSFingerprint:      tlsFP,
+		TLSCAAvailable:      caAvail,
+		Paused:              m.paused,
+		DirPaused:           m.dirPaused,
+		NoDirShare:          m.opts.NoDirShare,
+		URLs:                urls,
+		PrimaryURL:          primary,
+		BoundIPs:            append([]string(nil), m.boundOrder...),
+		Firewall:            m.fw,
+		CanPickFolder:       m.actions.PickFolder != nil,
+		CanOpenFolder:       m.actions.OpenFolder != nil,
+		CanAllowFW:          m.actions.AllowFirewall != nil,
+		AutoUpdate:          !m.opts.AutoUpdateDisabled,
 	}
 }
 
@@ -624,10 +662,12 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	curHost := m.opts.Host
 	curURLs := append([]AddressInfo(nil), m.urls...)
 	curFW := m.fw
+	curSrv := m.server
 	m.mu.RUnlock()
 
 	if patch.RootDir != nil {
 		next.RootDir = strings.TrimSpace(*patch.RootDir)
+		next.NoDirShare = false
 	}
 	if patch.Host != nil {
 		next.Host = strings.TrimSpace(*patch.Host)
@@ -640,6 +680,21 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	if patch.InboxDir != nil {
 		next.InboxDir = *patch.InboxDir
 	}
+	if patch.InboxCleanupEnabled != nil {
+		next.InboxCleanupDisabled = !*patch.InboxCleanupEnabled
+	}
+	if patch.InboxMaxMB != nil {
+		if *patch.InboxMaxMB < MinInboxMaxMB || *patch.InboxMaxMB > MaxInboxMaxMB {
+			return HostStatus{}, false, errors.New(i18n.T(next.EffectiveLanguage(), "server.err.inbox_max_mb_range", MinInboxMaxMB, MaxInboxMaxMB))
+		}
+		next.InboxMaxMB = *patch.InboxMaxMB
+	}
+	if patch.InboxRetainDays != nil {
+		if *patch.InboxRetainDays < MinInboxRetainDays || *patch.InboxRetainDays > MaxInboxRetainDays {
+			return HostStatus{}, false, errors.New(i18n.T(next.EffectiveLanguage(), "server.err.inbox_retain_days_range", MinInboxRetainDays, MaxInboxRetainDays))
+		}
+		next.InboxRetainDays = *patch.InboxRetainDays
+	}
 	if patch.PIN != nil {
 		next.PIN = *patch.PIN
 	}
@@ -649,11 +704,17 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	if patch.DirPaused != nil {
 		next.DirPaused = *patch.DirPaused
 	}
+	if patch.NoDirShare != nil {
+		next.NoDirShare = *patch.NoDirShare
+	}
 	if patch.AllowDelete != nil {
 		next.AllowDelete = *patch.AllowDelete
 	}
 	if patch.Persist != nil {
 		next.Persist = *patch.Persist
+	}
+	if patch.ShowSenderIP != nil {
+		next.ShowSenderIP = *patch.ShowSenderIP
 	}
 	if patch.TrayIdleAutoPause != nil {
 		next.TrayIdleAutoPauseDisabled = !*patch.TrayIdleAutoPause
@@ -731,7 +792,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 			}
 		}
 		nextURLs := ApplyURLScheme(curURLs, next.HTTPS && nextTM != nil && nextTM.Mode() != "off")
-		srv, err := m.newConfiguredServer(next, nextURLs, curFW, nextTM)
+		srv, err := m.newConfiguredServer(next, nextURLs, curFW, nextTM, curSrv)
 		if err != nil {
 			return HostStatus{}, false, err
 		}
@@ -741,7 +802,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		m.opts = srv.Options()
 		m.tlsMgr = nextTM
 		m.urls = nextURLs
-		m.dirPaused = m.opts.DirPaused
+		m.dirPaused = m.opts.DirPaused || m.opts.NoDirShare
 		m.server = srv
 		m.serverHandler = srv.Handler()
 		m.lastActivity = m.nowLocked()
@@ -755,6 +816,9 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 		}
 		if patch.AutoUpdate != nil && m.updater != nil {
 			m.updater.SetEnabled(*patch.AutoUpdate)
+		}
+		if patch.InboxCleanupEnabled != nil || patch.InboxMaxMB != nil || patch.InboxRetainDays != nil {
+			m.scheduleInboxCleanup()
 		}
 		if m.actions.OnConfigChanged != nil {
 			m.actions.OnConfigChanged(savedOpts)
@@ -782,7 +846,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	}
 	nextURLs := ApplyURLScheme(res.URLs, next.HTTPS && nextTM != nil && nextTM.Mode() != "off")
 	fw := m.diagnoseFirewall(next.Host, res.Port)
-	srv, err := m.newConfiguredServer(next, nextURLs, fw, nextTM)
+	srv, err := m.newConfiguredServer(next, nextURLs, fw, nextTM, curSrv)
 	if err != nil {
 		res.Close()
 		return HostStatus{}, false, err
@@ -801,7 +865,7 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	m.opts = srv.Options()
 	m.opts.Port = res.Port
 	m.tlsMgr = nextTM
-	m.dirPaused = m.opts.DirPaused
+	m.dirPaused = m.opts.DirPaused || m.opts.NoDirShare
 	m.server = srv
 	m.serverHandler = srv.Handler()
 	m.httpSrv = newHTTPSrv
@@ -847,6 +911,9 @@ func (m *Manager) UpdateConfig(patch HostConfigPatch) (HostStatus, bool, error) 
 	if patch.AutoUpdate != nil && m.updater != nil {
 		m.updater.SetEnabled(*patch.AutoUpdate)
 	}
+	if patch.InboxCleanupEnabled != nil || patch.InboxMaxMB != nil || patch.InboxRetainDays != nil {
+		m.scheduleInboxCleanup()
+	}
 	m.notifyStatusChanged(status)
 	return status, true, nil
 }
@@ -887,6 +954,7 @@ func (m *Manager) SetLanguage(lang string) (HostStatus, error) {
 		srv.Broadcast("host.status", map[string]any{
 			"paused":            status.Paused,
 			"dirPaused":         status.DirPaused,
+			"showSenderIP":      status.ShowSenderIP,
 			"trayIdleAutoPause": status.TrayIdleAutoPause,
 			"trayIdleMinutes":   status.TrayIdleMinutes,
 			"language":          status.Language,
@@ -936,6 +1004,13 @@ func (m *Manager) SetPaused(paused bool) HostStatus {
 // SetDirPaused independently pauses or resumes shared directory access without interrupting the live stream.
 func (m *Manager) SetDirPaused(paused bool) HostStatus {
 	m.mu.Lock()
+	// When no directory is shared, resuming via the pause toggle must not expose
+	// the private storage root; the user has to explicitly pick a folder first.
+	if !paused && m.opts.NoDirShare {
+		status := m.statusLocked()
+		m.mu.Unlock()
+		return status
+	}
 	changed := m.dirPaused != paused
 	m.dirPaused = paused
 	m.opts.DirPaused = paused
@@ -945,7 +1020,7 @@ func (m *Manager) SetDirPaused(paused bool) HostStatus {
 	m.mu.Unlock()
 
 	if changed && srv != nil {
-		srv.Broadcast("host.status", map[string]any{"paused": status.Paused, "dirPaused": paused})
+		srv.Broadcast("host.status", map[string]any{"paused": status.Paused, "dirPaused": status.DirPaused, "noDirShare": status.NoDirShare})
 	}
 	if changed && m.actions.OnConfigChanged != nil {
 		m.actions.OnConfigChanged(savedOpts)
@@ -966,9 +1041,11 @@ func (m *Manager) AccessLogs() AccessLogSnapshot {
 }
 
 var allowedExternalURLs = map[string]bool{
+	"https://lanbeam.bailicode.com/":                 true,
 	"https://github.com/bailicode/lan-beam":          true,
 	"https://github.com/bailicode/lan-beam/releases": true,
 	"https://github.com/bailicode/lan-beam/issues":   true,
+	"https://x.com/bailicode":                        true,
 }
 
 // ClearAccessLogs clears all in-memory file access logs and notifies host SSE clients.
@@ -989,6 +1066,63 @@ func (m *Manager) TriggerHostUIAction(action string) {
 	if srv != nil {
 		srv.BroadcastHostUIAction(action)
 	}
+}
+
+// NetworkAssessment returns the local-only network environment classification and guard prompt state.
+func (m *Manager) NetworkAssessment() NetworkAssessment {
+	m.mu.RLock()
+	decisions := make(map[string]string, len(m.opts.NetworkDecisions))
+	for k, v := range m.opts.NetworkDecisions {
+		decisions[k] = v
+	}
+	hardened := m.opts.PIN != "" && m.opts.HTTPS
+	m.mu.RUnlock()
+	return networkDetectorFn(decisions, hardened)
+}
+
+// SetNetworkDecision remembers or clears the guard choice for a local network fingerprint.
+func (m *Manager) SetNetworkDecision(fingerprint, decision string) (NetworkAssessment, bool, error) {
+	fp := strings.ToLower(strings.TrimSpace(fingerprint))
+	if !fpKeyRe.MatchString(fp) {
+		return NetworkAssessment{}, false, errors.New("invalid network fingerprint")
+	}
+	norm := NormalizeNetworkDecision(decision)
+	if decision != "" && norm == "" {
+		return NetworkAssessment{}, false, errors.New("invalid network decision")
+	}
+	m.mu.Lock()
+	if m.closed {
+		lang := m.opts.EffectiveLanguage()
+		m.mu.Unlock()
+		return NetworkAssessment{}, false, errors.New(i18n.T(lang, "server.err.manager_closed"))
+	}
+	changed := false
+	if norm == "" {
+		if _, ok := m.opts.NetworkDecisions[fp]; ok {
+			delete(m.opts.NetworkDecisions, fp)
+			changed = true
+		}
+	} else {
+		if m.opts.NetworkDecisions == nil {
+			m.opts.NetworkDecisions = make(map[string]string)
+		}
+		if m.opts.NetworkDecisions[fp] != norm {
+			m.opts.NetworkDecisions[fp] = norm
+			changed = true
+		}
+	}
+	decisions := make(map[string]string, len(m.opts.NetworkDecisions))
+	for k, v := range m.opts.NetworkDecisions {
+		decisions[k] = v
+	}
+	hardened := m.opts.PIN != "" && m.opts.HTTPS
+	savedOpts := m.opts
+	cb := m.actions.OnConfigChanged
+	m.mu.Unlock()
+	if changed && cb != nil {
+		cb(savedOpts)
+	}
+	return networkDetectorFn(decisions, hardened), changed, nil
 }
 
 // RefreshNetwork re-scans LAN interfaces, syncs bound private LAN listeners in "lan" mode, and refreshes firewall rules.
@@ -1446,7 +1580,7 @@ func writePausedHTML(w http.ResponseWriter, r *http.Request, title, hostLang str
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
   </style>
 </head>
-<body>
+<body oncontextmenu="return false">
   <nav class="lang-switcher" aria-label="Language">
     <button type="button" class="%s" data-lang="zh-CN" aria-pressed="%s">中文</button>
     <button type="button" class="%s" data-lang="ja" aria-pressed="%s">日本語</button>
@@ -1808,7 +1942,9 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.pick_folder_unsupported"))
 			return
 		}
-		curDir := m.Status().RootDir
+		m.mu.RLock()
+		curDir := m.opts.RootDir
+		m.mu.RUnlock()
 		picked, err := m.actions.PickFolder(curDir)
 		if err != nil {
 			if errors.Is(err, context.Canceled) ||
@@ -1826,7 +1962,8 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 			"path":     picked,
 		}
 		if req.Apply && strings.TrimSpace(picked) != "" {
-			status, _, err := m.UpdateConfig(HostConfigPatch{RootDir: &picked})
+			off, unset := false, false
+			status, _, err := m.UpdateConfig(HostConfigPatch{RootDir: &picked, NoDirShare: &off, DirPaused: &unset})
 			if err != nil {
 				writeJSONError(w, http.StatusBadRequest, err.Error())
 				return
@@ -1835,16 +1972,53 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, resp)
 
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/upload-folder":
+		if m.server == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, i18n.T(m.effectiveLang(), "server.err.not_ready"))
+			return
+		}
+		m.server.handleHostUploadFolder(w, r)
+
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/open-folder":
 		if m.actions.OpenFolder == nil {
 			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.open_folder_unsupported"))
 			return
 		}
-		if err := m.actions.OpenFolder(m.Status().RootDir); err != nil {
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		openDir := ""
+		if target := strings.TrimSpace(req.Path); target != "" {
+			if m.server == nil {
+				writeJSONError(w, http.StatusServiceUnavailable, i18n.T(m.effectiveLang(), "server.err.not_ready"))
+				return
+			}
+			abs, cleanRel, err := SafeResolve(m.opts.StorageRoot, target)
+			if err != nil || (!m.server.isStreamAccessiblePath(cleanRel) && !m.server.isActiveStreamFolderChild(cleanRel)) {
+				writeJSONErrorCode(w, http.StatusForbidden, "STREAM_PATH_FORBIDDEN", "stream folder not accessible")
+				return
+			}
+			if info, statErr := os.Stat(abs); statErr != nil || !info.IsDir() {
+				writeJSONError(w, http.StatusNotFound, "folder not found")
+				return
+			}
+			openDir = abs
+		} else {
+			m.mu.RLock()
+			openDir = m.opts.RootDir
+			noDirShare := m.opts.NoDirShare
+			m.mu.RUnlock()
+			if noDirShare {
+				writeJSONError(w, http.StatusBadRequest, "no shared directory")
+				return
+			}
+		}
+		if err := m.actions.OpenFolder(openDir); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": openDir})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/open-browser":
 		if m.actions.OpenInBrowser == nil {
@@ -1890,6 +2064,64 @@ func (m *Manager) handleHostAPI(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/host/refresh-network":
 		writeJSON(w, http.StatusOK, map[string]any{"status": m.RefreshNetwork()})
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/host/network":
+		writeJSON(w, http.StatusOK, m.NetworkAssessment())
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/network/decision":
+		var req struct {
+			Fingerprint string `json:"fingerprint"`
+			Decision    string `json:"decision"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid json body")
+			return
+		}
+		assess, _, err := m.SetNetworkDecision(req.Fingerprint, req.Decision)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, assess)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/host/inbox-cleanup":
+		writeJSON(w, http.StatusOK, m.InboxCleanupStatus())
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/inbox-cleanup/run":
+		var req struct {
+			Force bool `json:"force"`
+		}
+		if r.Body != nil && r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid json body")
+				return
+			}
+		}
+		if req.Force {
+			writeJSON(w, http.StatusOK, m.ClearInboxNow())
+		} else {
+			writeJSON(w, http.StatusOK, m.RunInboxCleanup())
+		}
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/host/open-inbox":
+		if m.actions.OpenFolder == nil {
+			writeJSONError(w, http.StatusNotImplemented, i18n.T(m.effectiveLang(), "server.err.open_folder_unsupported"))
+			return
+		}
+		inboxDir, err := m.inboxDir()
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := m.actions.OpenFolder(inboxDir); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": inboxDir})
 
 	case r.Method == http.MethodGet && r.URL.Path == "/api/host/access-logs":
 		writeJSON(w, http.StatusOK, m.AccessLogs())

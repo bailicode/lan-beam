@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Landing</title>
+  <meta name="description" content="" />
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        var dark = localStorage.getItem('landing-theme') === 'dark';
+        root.classList.toggle('dark', dark);
+        root.style.colorScheme = dark ? 'dark' : 'light';
+        root.style.backgroundColor = dark ? '#0d1114' : '#f7f8f6';
+        var normalize = function (raw) {
+          if (typeof raw !== 'string') return null;
+          var v = raw.trim().toLowerCase();
+          if (v.indexOf('zh') === 0) return 'zh-CN';
+          if (v.indexOf('en') === 0) return 'en';
+          if (v.indexOf('ja') === 0) return 'ja';
+          return v || null;
+        };
+        var url = new URL(window.location.href);
+        var lang = normalize(url.searchParams.get('lang') || url.searchParams.get('hl'))
+          || normalize(localStorage.getItem('landing-lang'));
+        if (!lang) {
+          var list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+          for (var i = 0; i < list.length; i++) { lang = normalize(list[i]); if (lang) break; }
+        }
+        root.lang = lang || 'zh-CN';
+      } catch (e) {}
+    })();
+  </script>
+  <link id="site-favicon" rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="stylesheet" href="./fonts/public-sans/font.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#opening" rel="home">
+        <span class="brand-mark" id="brand-mark" aria-hidden="true"></span>
+        <span id="brand-name">landing</span>
+      </a>
+
+      <nav class="site-nav" id="site-nav" aria-label="主导航"></nav>
+
+      <div class="header-tools">
+        <button id="open-palette" type="button" class="header-search desktop-only" aria-label="打开命令面板" title="打开命令面板">
+          <span class="ico ico-sm" data-thesvg-icon="search" aria-hidden="true"></span>
+          <span class="header-search-label" data-ui="search">检索</span>
+          <kbd class="kbd">Ctrl+K</kbd>
+        </button>
+
+        <div class="lang-menu" id="lang-menu">
+          <button id="lang-toggle" type="button" class="tool-btn lang-cycle" aria-label="切换语言" title="切换语言">
+            <span class="ico" data-thesvg-icon="languages" aria-hidden="true"></span>
+            <span id="lang-current" class="lang-current" data-i18n-skip></span>
+          </button>
+        </div>
+
+        <button id="theme-toggle" type="button" class="tool-btn tool-btn--icon" aria-label="切换明暗主题" title="切换明暗主题（45° 斜扫）">
+          <span id="theme-icon-moon" class="ico" data-thesvg-icon="moon" aria-hidden="true"></span>
+          <span id="theme-icon-sun" class="ico is-hidden" data-thesvg-icon="sun" aria-hidden="true"></span>
+        </button>
+
+        <a id="header-github" class="tool-btn tool-btn--icon desktop-only" href="#" target="_blank" rel="noreferrer" aria-label="前往 GitHub 仓库" title="前往 GitHub 仓库">
+          <span class="ico ico-sm" data-thesvg-icon="social-github" aria-hidden="true"></span>
+        </a>
+
+        <a id="header-x" class="tool-btn tool-btn--icon desktop-only" href="https://x.com/bailicode" target="_blank" rel="noreferrer" aria-label="在 X 关注 @bailicode" title="在 X 关注 @bailicode">
+          <span class="ico ico-sm" data-thesvg-icon="social-x" aria-hidden="true"></span>
+        </a>
+
+        <button id="menu-toggle" type="button" class="tool-btn tool-btn--icon menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="展开导航菜单">
+          <span class="ico" data-thesvg-icon="menu" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+
+    <div id="mobile-drawer" class="mobile-drawer" hidden></div>
+    <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
+  </header>
+
+  <main id="main-content" data-i18n-skip></main>
+
+  <footer class="site-footer" id="site-footer">
+    <div class="footer-inner">
+      <span id="footer-note"></span>
+      <div class="footer-links" id="footer-links"></div>
+    </div>
+  </footer>
+
+  <!-- Native <dialog> Command Palette (Ctrl/Cmd + K) -->
+  <dialog id="cmd-palette" class="cmd-dialog" aria-label="快捷命令面板">
+    <div class="palette-head">
+      <span class="ico ico-sm" data-thesvg-icon="search" aria-hidden="true"></span>
+      <input id="palette-input" type="search" autocomplete="off" aria-label="搜索命令面板" />
+      <kbd class="kbd">Esc</kbd>
+    </div>
+    <div id="palette-list" class="palette-list" role="listbox" aria-label="可用操作"></div>
+    <div class="palette-foot">
+      <span><kbd class="kbd">↑↓</kbd> <span data-ui="palette-select">选择</span></span>
+      <span><kbd class="kbd">Enter</kbd> <span data-ui="palette-run">执行</span></span>
+      <span><kbd class="kbd">Esc</kbd> <span data-ui="palette-close">关闭</span></span>
+    </div>
+  </dialog>
+
+  <!-- Floating Section Rail (desktop >= 1320px) -->
+  <nav id="section-rail" class="section-rail" aria-label="章节快捷导航"></nav>
+
+  <!-- Back to Top with Circular Reading Progress -->
+  <button id="back-to-top" class="back-to-top" type="button" aria-label="回到顶部" title="回到顶部" aria-hidden="true" tabindex="-1">
+    <svg class="back-to-top-ring" viewBox="0 0 44 44" aria-hidden="true">
+      <circle class="ring-track" cx="22" cy="22" r="20" />
+      <circle id="back-to-top-progress" class="ring-progress" cx="22" cy="22" r="20" />
+    </svg>
+    <span class="ico back-to-top-arrow" data-thesvg-icon="arrow-up" aria-hidden="true"></span>
+  </button>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -3,6 +3,7 @@ package desktop
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/bailicode/lan-beam/internal/share"
@@ -36,7 +37,7 @@ func TestPreferencesSaveLoadAndFallback(t *testing.T) {
 	}
 
 	got := LoadPreferences(cfgPath)
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadPreferences = %+v, want %+v", got, want)
 	}
 
@@ -379,7 +380,70 @@ func TestPreferencesAutoUpdateDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatalf("SavePreferences: %v", err)
 	}
 	got := LoadPreferences(cfgPath)
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round-trip update prefs mismatch: got %+v, want %+v", got, want)
+	}
+}
+
+func TestPreferencesInboxCleanupRoundTrip(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+
+	legacy := LoadPreferences(cfgPath)
+	if legacy.InboxCleanupDisabled || legacy.InboxMaxMB != 0 || legacy.InboxRetainDays != 0 {
+		t.Fatalf("legacy config should use share defaults, got %+v", legacy)
+	}
+
+	want := Preferences{
+		RootDir:              `D:/Share`,
+		Port:                 7010,
+		InboxDir:             "received",
+		InboxCleanupDisabled: true,
+		InboxMaxMB:           2048,
+		InboxRetainDays:      14,
+	}
+	if err := SavePreferences(cfgPath, want); err != nil {
+		t.Fatalf("SavePreferences: %v", err)
+	}
+	got := LoadPreferences(cfgPath)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round-trip inbox cleanup prefs mismatch: got %+v, want %+v", got, want)
+	}
+
+	opts := share.Options{RootDir: `D:/Share`, InboxDir: "inbox", InboxCleanupDisabled: true, InboxMaxMB: 512, InboxRetainDays: 3}
+	fromOpts := PreferencesFromOptions(opts)
+	if !fromOpts.InboxCleanupDisabled || fromOpts.InboxMaxMB != 512 || fromOpts.InboxRetainDays != 3 {
+		t.Fatalf("PreferencesFromOptions lost inbox cleanup: %+v", fromOpts)
+	}
+	var p Preferences
+	p.ApplyOptions(opts)
+	if !p.InboxCleanupDisabled || p.InboxMaxMB != 512 || p.InboxRetainDays != 3 {
+		t.Fatalf("ApplyOptions lost inbox cleanup: %+v", p)
+	}
+}
+
+func TestPreferencesNetworkDecisionsRoundTrip(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	want := Preferences{
+		NetworkDecisions: map[string]string{
+			"0123456789abcdef": "dismissed",
+			"fedcba9876543210": "hardened",
+		},
+	}
+	if err := SavePreferences(cfgPath, want); err != nil {
+		t.Fatalf("SavePreferences: %v", err)
+	}
+	got := LoadPreferences(cfgPath)
+	if len(got.NetworkDecisions) != 2 || got.NetworkDecisions["0123456789abcdef"] != "dismissed" {
+		t.Fatalf("round-trip network decisions mismatch: %+v", got.NetworkDecisions)
+	}
+	opts := share.Options{NetworkDecisions: map[string]string{"0123456789abcdef": "dismissed"}}
+	if got := PreferencesFromOptions(opts); got.NetworkDecisions["0123456789abcdef"] != "dismissed" {
+		t.Fatalf("PreferencesFromOptions lost network decisions: %+v", got.NetworkDecisions)
+	}
+	var p Preferences
+	p.ApplyOptions(opts)
+	if p.NetworkDecisions["0123456789abcdef"] != "dismissed" {
+		t.Fatalf("ApplyOptions lost network decisions: %+v", p.NetworkDecisions)
 	}
 }

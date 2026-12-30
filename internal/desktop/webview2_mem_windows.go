@@ -103,7 +103,7 @@ func configureWebViewLowMemSettings(cr *edge.Chromium) {
 		return
 	}
 	if settings, err := cr.GetSettings(); err == nil && settings != nil {
-		_ = settings.PutAreDefaultContextMenusEnabled(true)
+		_ = settings.PutAreDefaultContextMenusEnabled(false)
 		_ = settings.PutIsStatusBarEnabled(false)
 		settings.Release()
 	}

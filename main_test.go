@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -540,5 +542,203 @@ func TestMergeDesktopPrefsAutoUpdateSettings(t *testing.T) {
 	})
 	if !merged.AutoUpdateDisabled || merged.SkippedUpdateVersion != "2.0.0" || merged.LastUpdateCheckAt != 1700001234 || merged.UpdateCheckDay != "2026-12-24" || merged.UpdateCheckCountToday != 2 {
 		t.Fatalf("unexpected auto-update merge: %+v", merged)
+	}
+}
+
+// TestDesktopDefaultNoDirShare guards that desktop startup shares no directory
+// by default (including upgrades from configs that stored a personal rootDir),
+// while explicit opt-in or a positional directory argument still works.
+func TestDesktopDefaultNoDirShare(t *testing.T) {
+	var buf bytes.Buffer
+	dataDir := t.TempDir()
+	picked := t.TempDir()
+
+	cfg, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Legacy config with personal rootDir but no explicit dirShared opt-in.
+	opts := mergeDesktopPrefsWithStorage(cfg, desktop.Preferences{RootDir: picked}, dataDir)
+	if !opts.NoDirShare || opts.RootDir != dataDir || opts.StorageRoot != dataDir {
+		t.Fatalf("default desktop opts = {NoDirShare:%v RootDir:%q StorageRoot:%q}, want private %q and no dir share",
+			opts.NoDirShare, opts.RootDir, opts.StorageRoot, dataDir)
+	}
+
+	// Once the user opts in, the chosen directory is shared.
+	optsShared := mergeDesktopPrefsWithStorage(cfg, desktop.Preferences{RootDir: picked, DirShared: true}, dataDir)
+	if optsShared.NoDirShare || optsShared.RootDir != picked || optsShared.StorageRoot != dataDir {
+		t.Fatalf("opted-in opts = {NoDirShare:%v RootDir:%q StorageRoot:%q}, want %q shared",
+			optsShared.NoDirShare, optsShared.RootDir, optsShared.StorageRoot, picked)
+	}
+
+	// Explicit positional directory argument shares it immediately.
+	cfgArg, err := parseCLIArgs([]string{picked}, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsArg := mergeDesktopPrefsWithStorage(cfgArg, desktop.Preferences{DirShared: false}, dataDir)
+	if optsArg.NoDirShare || optsArg.RootDir != picked || optsArg.StorageRoot != dataDir {
+		t.Fatalf("explicit arg opts = {NoDirShare:%v RootDir:%q StorageRoot:%q}, want %q shared",
+			optsArg.NoDirShare, optsArg.RootDir, optsArg.StorageRoot, picked)
+	}
+
+	// Preferences round-trip preserves the opt-in state.
+	prefs := desktop.PreferencesFromOptions(optsShared)
+	if !prefs.DirShared || prefs.RootDir != picked {
+		t.Fatalf("PreferencesFromOptions = %+v, want DirShared=true RootDir=%q", prefs, picked)
+	}
+}
+
+func TestMergeDesktopPrefsInboxCleanupSettings(t *testing.T) {
+	var buf bytes.Buffer
+	cfg, err := parseCLIArgs(nil, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := mergeDesktopPrefs(cfg, desktop.Preferences{
+		InboxCleanupDisabled: true,
+		InboxMaxMB:           2048,
+		InboxRetainDays:      14,
+	})
+	if !merged.InboxCleanupDisabled || merged.InboxMaxMB != 2048 || merged.InboxRetainDays != 14 {
+		t.Fatalf("unexpected inbox cleanup merge: %+v", merged)
+	}
+	clamped := mergeDesktopPrefs(cfg, desktop.Preferences{InboxMaxMB: 1, InboxRetainDays: 999})
+	if clamped.InboxMaxMB != 0 || clamped.InboxRetainDays != 0 {
+		t.Fatalf("out-of-range preferences should fall back to defaults: %+v", clamped)
+	}
+}
+
+func TestMergeDesktopPrefsNetworkDecisions(t *testing.T) {
+	cfg := cliConfig{opts: share.Options{Host: "lan", Port: share.DefaultPort}}
+	prefs := desktop.Preferences{
+		NetworkDecisions: map[string]string{
+			"0123456789abcdef": "dismissed",
+			"bad":              "hardened",
+		},
+	}
+	opts := mergeDesktopPrefs(cfg, prefs)
+	if len(opts.NetworkDecisions) != 1 || opts.NetworkDecisions["0123456789abcdef"] != "dismissed" {
+		t.Fatalf("network decisions not merged/sanitized: %+v", opts.NetworkDecisions)
+	}
+}
+
+func TestCLIHelpSubcommandAndConsoleAttachOrder(t *testing.T) {
+	allFlags := []string{
+		"-port", "-p", "-host", "-inbox", "-pin", "-readonly", "-pause-dir",
+		"-allow-delete", "-persist", "-show-ip", "-https", "-tls-cert", "-tls-key",
+		"-title", "-lang", "-open", "-no-qr", "-allow-firewall", "-cli", "-tray",
+		"-portable", "-no-deelevate", "-no-single-instance", "-debug", "-d",
+		"-version", "-v", "-help", "-h",
+	}
+	for _, args := range [][]string{
+		{"-h"},
+		{"--help"},
+		{"help"},
+		{"HELP", "--lang", "en"},
+		{"help", "--lang", "ja"},
+		{"-h", "--lang", "en"},
+	} {
+		var buf bytes.Buffer
+		cfg, err := parseCLIArgs(args, &buf)
+		if err != nil {
+			t.Fatalf("parseCLIArgs(%v) error: %v", args, err)
+		}
+		if !cfg.showHelp {
+			t.Fatalf("parseCLIArgs(%v) showHelp=false, want true", args)
+		}
+		out := buf.String()
+		for _, flagName := range allFlags {
+			if !strings.Contains(out, flagName) {
+				t.Errorf("help output for %v missing flag %q", args, flagName)
+			}
+		}
+		if !strings.Contains(out, "[dir]") {
+			t.Errorf("help output for %v missing positional [dir] explanation", args)
+		}
+		if !strings.Contains(out, "https://github.com/bailicode/lan-beam") {
+			t.Errorf("help output for %v missing GitHub project URL", args)
+		}
+	}
+
+	// Windows GUI exe must attach to the parent console before writing help/errors.
+	mainGo, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	src := string(mainGo)
+	fnStart := strings.Index(src, "func main() {")
+	if fnStart < 0 {
+		t.Fatal("main.go missing func main()")
+	}
+	body := src[fnStart:]
+	attach := strings.Index(body, "desktop.EnsureConsoleForCLI()")
+	parse := strings.Index(body, "parseCLIArgs(")
+	if attach < 0 || parse < 0 || attach >= parse {
+		t.Fatalf("desktop.EnsureConsoleForCLI() must run before parseCLIArgs in main() (attach=%d parse=%d)", attach, parse)
+	}
+	if !strings.Contains(body, "wantsConsole(os.Args[1:])") {
+		t.Fatal("main() must only allocate a console for CLI/help/version args")
+	}
+}
+
+func TestLandingCloudflarePagesDeploymentGuardrails(t *testing.T) {
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(data)
+	}
+
+	// GitHub Pages deployment stays enabled alongside Cloudflare Pages.
+	pages := read(filepath.Join(".github", "workflows", "pages.yml"))
+	for _, needle := range []string{"actions/upload-pages-artifact@v3", "actions/deploy-pages@v4"} {
+		if !strings.Contains(pages, needle) {
+			t.Errorf("GitHub Pages workflow must remain intact and contain %q", needle)
+		}
+	}
+
+	cf := read(filepath.Join(".github", "workflows", "cloudflare-pages.yml"))
+	for _, needle := range []string{
+		"cloudflare/wrangler-action@v3",
+		"CLOUDFLARE_API_TOKEN",
+		"CLOUDFLARE_ACCOUNT_ID",
+		"--project-name=lanbeam",
+		"pages deploy ./landing",
+		"workflow_dispatch",
+		"lanbeam.bailicode.com",
+	} {
+		if !strings.Contains(cf, needle) {
+			t.Errorf("Cloudflare Pages workflow missing %q", needle)
+		}
+	}
+
+	for _, rel := range []string{
+		"landing/landing.config.json",
+		"landing/site.config.js",
+		"README.md",
+		"README.en.md",
+		"README.ja.md",
+		"CHANGELOG.md",
+	} {
+		if strings.Contains(read(rel), "http://lanbeam.bailicode.com/") {
+			t.Errorf("%s still contains insecure http://lanbeam.bailicode.com/", rel)
+		}
+	}
+	for _, rel := range []string{"landing/landing.config.json", "landing/site.config.js"} {
+		content := read(rel)
+		for _, needle := range []string{
+			"https://lanbeam.bailicode.com/",
+			`"enablePages": true`,
+			`"enableCloudflarePages": true`,
+			`"customDomain": "lanbeam.bailicode.com"`,
+			`"cloudflareWorkflowName": "cloudflare-pages.yml"`,
+		} {
+			if !strings.Contains(content, needle) {
+				t.Errorf("%s missing %q", rel, needle)
+			}
+		}
 	}
 }

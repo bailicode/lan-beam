@@ -22,7 +22,8 @@ func isTrackableActivityRequest(r *http.Request) bool {
 		return false
 	}
 	switch p {
-	case "/api/events", "/api/info", "/api/host/status", "/api/host/update/status":
+	case "/api/events", "/api/info", "/api/host/status", "/api/host/update/status",
+		"/api/host/inbox-cleanup", "/api/host/inbox-cleanup/run":
 		return false
 	}
 	if strings.HasPrefix(p, "/api/host/") {

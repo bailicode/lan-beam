@@ -50,6 +50,7 @@ type Server struct {
 	dirPausedFn     func() bool
 	tlsInfoFn       func() (enabled bool, caAvailable bool, fingerprint string)
 	caCertFn        func() []byte
+	inboxUploadFn   func()
 	streamFoldersMu sync.Mutex
 	streamFolders   map[string]time.Time
 	qrCacheMu       sync.RWMutex
@@ -58,6 +59,12 @@ type Server struct {
 
 // NewServer initializes a Server from opts.
 func NewServer(opts Options) (*Server, error) {
+	return NewServerWithStore(opts, nil)
+}
+
+// NewServerWithStore initializes a Server, optionally reusing an existing live
+// MessageStore so hot configuration updates never discard chat history.
+func NewServerWithStore(opts Options, store *MessageStore) (*Server, error) {
 	if err := opts.Normalize(); err != nil {
 		return nil, err
 	}
@@ -65,9 +72,13 @@ func NewServer(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := NewMessageStore(opts.RootDir, opts.Persist)
-	if err != nil {
-		return nil, err
+	if store == nil {
+		store, err = NewMessageStore(opts.StorageRoot, opts.Persist)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		store.SetPersistence(opts.StorageRoot, opts.Persist)
 	}
 	return &Server{
 		opts:          opts,
@@ -77,7 +88,7 @@ func NewServer(opts Options) (*Server, error) {
 		hub:           NewHub(),
 		store:         store,
 		accessLogs:    NewAccessLogStore(),
-		resumables:    newResumableManager(opts.RootDir),
+		resumables:    newResumableManager(opts.StorageRoot),
 		streamFolders: make(map[string]time.Time),
 		qrCache:       make(map[string]string),
 	}, nil
@@ -167,6 +178,22 @@ func (s *Server) SetDirPausedHook(dirPausedFn func() bool) {
 	s.hooksMu.Unlock()
 }
 
+// SetInboxUploadHook configures the callback fired after an inbox upload completes.
+func (s *Server) SetInboxUploadHook(fn func()) {
+	s.hooksMu.Lock()
+	s.inboxUploadFn = fn
+	s.hooksMu.Unlock()
+}
+
+func (s *Server) notifyInboxUpload() {
+	s.hooksMu.RLock()
+	fn := s.inboxUploadFn
+	s.hooksMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // SetTLSHooks configures optional callbacks exposing public TLS status and root CA certificate PEM (never private keys).
 func (s *Server) SetTLSHooks(infoFn func() (enabled bool, caAvailable bool, fingerprint string), caCertFn func() []byte) {
 	s.hooksMu.Lock()
@@ -206,7 +233,7 @@ func (s *Server) isDirPaused() bool {
 	if fn != nil {
 		return fn()
 	}
-	return s.opts.DirPaused
+	return s.opts.DirPaused || s.opts.NoDirShare
 }
 
 func (s *Server) isDirBlockedForRequest(r *http.Request) bool {
@@ -384,6 +411,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/messages", protect(s.handleClearMessages))
 
 	mux.HandleFunc("GET /api/files", protect(s.handleListFiles))
+	mux.HandleFunc("GET /api/stream/files", protect(s.handleStreamListFiles))
 	mux.HandleFunc("POST /api/upload", protect(s.handleUploadMultipart))
 	mux.HandleFunc("PUT /api/upload/raw", protect(s.handleUploadRaw))
 	mux.HandleFunc("POST /api/upload/resumable/init", protect(s.handleResumableInit))
@@ -519,8 +547,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"readOnly":       s.opts.ReadOnly,
 		"paused":         s.isPaused(),
 		"dirPaused":      s.isDirPaused(),
+		"noDirShare":     s.opts.NoDirShare,
 		"allowDelete":    s.opts.AllowDelete,
 		"persist":        s.opts.Persist,
+		"showSenderIP":   s.opts.ShowSenderIP,
 		"inboxDir":       s.opts.InboxDir,
 		"authRequired":   s.auth.Enabled(),
 		"authenticated":  authenticated,
@@ -534,7 +564,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if hostMode {
 		info["hostMode"] = true
-		info["rootDir"] = s.opts.RootDir
+		if !s.opts.NoDirShare {
+			info["rootDir"] = s.opts.RootDir
+		}
 	}
 	writeJSON(w, http.StatusOK, info)
 }
@@ -677,6 +709,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// Send initial connection payload directly to this client
 	initPayload, _ := json.Marshal(map[string]any{
 		"clientId": client.Info.ID,
+		"ip":       client.Info.IP,
 		"peers":    s.hub.Peers(),
 	})
 	_, _ = fmt.Fprintf(w, "event: connected\ndata: %s\n\n", initPayload)
@@ -858,6 +891,7 @@ func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 		Type:      "text",
 		Sender:    sender,
 		SenderIP:  clientIP(r),
+		ClientID:  s.senderClientID(r),
 		Text:      text,
 		Sensitive: sensitive,
 	})
@@ -875,12 +909,30 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.store.Delete(id) {
+	deleted, exists := s.store.DeleteOwned(id, func(msg Message) bool {
+		return s.canDeleteMessage(r, msg)
+	})
+	if !exists {
 		writeJSONError(w, http.StatusNotFound, "message not found")
+		return
+	}
+	if !deleted {
+		writeJSONErrorCode(w, http.StatusForbidden, "FORBIDDEN", "only the sender can delete this message")
 		return
 	}
 	s.hub.Broadcast("message.deleted", map[string]any{"id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+// canDeleteMessage restricts single-card deletion to the verified sender:
+// matching active SSE client ID, or matching sender IP (survives page reload).
+func (s *Server) canDeleteMessage(r *http.Request, msg Message) bool {
+	ip := clientIP(r)
+	if msg.SenderIP != "" && strings.EqualFold(msg.SenderIP, ip) {
+		return true
+	}
+	clientID := s.senderClientID(r)
+	return clientID != "" && msg.ClientID != "" && msg.ClientID == clientID
 }
 
 func (s *Server) handleClearMessages(w http.ResponseWriter, _ *http.Request) {
@@ -902,6 +954,21 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// senderClientID resolves the caller's SSE client ID so the UI can reliably
+// distinguish its own stream messages from other people's messages. A claimed
+// ID is only accepted when an active SSE peer with that ID shares the caller's IP.
+func (s *Server) senderClientID(r *http.Request) string {
+	id := strings.TrimSpace(r.Header.Get("X-LanBeam-Client-Id"))
+	if id == "" {
+		return ""
+	}
+	peer, ok := s.hub.PeerByID(id)
+	if !ok || !strings.EqualFold(peer.IP, clientIP(r)) {
+		return ""
+	}
+	return id
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

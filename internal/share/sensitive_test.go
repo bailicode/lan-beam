@@ -231,6 +231,12 @@ const cases = [
   { name: 'jwt token', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U', wantSensitive: true, wantFullMask: true, wantMasked: MASK_TOKEN },
   { name: 'bearer auth header', input: 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', wantSensitive: true, wantFullMask: false, wantMasked: 'Authorization: Bearer ' + MASK_TOKEN },
 
+  // Standalone high-entropy random tokens / long numeric codes (no vendor prefix)
+  { name: 'bare random alphanumeric token', input: 'eypf5gzzFynqq3kL', wantSensitive: true, wantFullMask: true, wantMasked: MASK_TOKEN },
+  { name: 'bare random token inline', input: '访问码 eypf5gzzFynqq3kL 请查收', wantSensitive: true, wantFullMask: false, wantMasked: '访问码 ' + MASK_TOKEN + ' 请查收' },
+  { name: 'bare random token with punctuation', input: 'code=(eypf5gzzFynqq3kL)', wantSensitive: true, wantFullMask: false, wantMasked: 'code=(' + MASK_TOKEN + ')' },
+  { name: 'long numeric access code', input: '394857102938', wantSensitive: true, wantFullMask: true, wantMasked: MASK_TOKEN },
+
   // PEM private key
   {
     name: 'pem private key block',
@@ -284,6 +290,10 @@ const cases = [
     wantMasked: 'MAX_TOKENS=4096\nTOKEN_COUNT=12\nHOST=127.0.0.1',
   },
   { name: 'meeting number', input: '会议号 88421093，下午三点开会', wantSensitive: false, wantFullMask: false, wantMasked: '会议号 88421093，下午三点开会' },
+  { name: 'short alnum code', input: 'Ab3xY9', wantSensitive: false, wantFullMask: false, wantMasked: 'Ab3xY9' },
+  { name: 'sha256 hex digest', input: 'd41d8cd98f00b204e9800998ecf8427e', wantSensitive: false, wantFullMask: false, wantMasked: 'd41d8cd98f00b204e9800998ecf8427e' },
+  { name: 'epoch millisecond timestamp', input: '1767089123456', wantSensitive: false, wantFullMask: false, wantMasked: '1767089123456' },
+  { name: 'repeated pattern token', input: 'Abc123Abc123Abc1', wantSensitive: false, wantFullMask: false, wantMasked: 'Abc123Abc123Abc1' },
   {
     name: 'ssh public key',
     input: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockPublicKeyData user@host',

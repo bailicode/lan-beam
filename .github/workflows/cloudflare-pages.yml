@@ -1,0 +1,33 @@
+name: Deploy Landing to Cloudflare Pages
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "landing/**"
+      - ".github/workflows/cloudflare-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "cloudflare-pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Cloudflare Pages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Zero-build static site: no install/build step required.
+      # Custom domain lanbeam.bailicode.com is bound in the Cloudflare Pages console (CNAME); CI does not modify DNS.
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy ./landing --project-name=lanbeam --branch=main

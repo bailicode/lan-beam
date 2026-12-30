@@ -22,8 +22,7 @@ Thumbs.db
 *.syso
 
 # Local workflow docs & agent instructions
-.baili/
-AGENTS.md
+# AGENTS.md
 
 # impeccable-ignore-start
 # Ephemeral output, runtime state, and per-dev overrides.
@@ -47,3 +46,10 @@ AGENTS.md
 **/.impeccable/live/deferred-svelte-component-accepts.json
 **/.impeccable/live/*.png
 # impeccable-ignore-end
+
+# promo
+promo/
+promo-video/
+
+# Archived legacy docs & process artifacts (human reference only, not AI context)
+_archive/docs-20261230/

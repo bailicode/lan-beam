@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -791,6 +792,7 @@ func TestManagerPausedFriendlyHTMLAndAPISemantics(t *testing.T) {
 	}
 	for _, needle := range []string{
 		"<!DOCTYPE html>",
+		`<body oncontextmenu="return false">`,
 		"共享已暂停",
 		"<svg",
 		"LANBeam &lt;Test&gt; &amp; Share",
@@ -1546,7 +1548,12 @@ func TestAboutModalAssetsAndExternalOpenAllowlist(t *testing.T) {
 		`id="about-version"`,
 		`LanBeam · 局域网快传`,
 		`Developed by BailiCode`,
+		`https://lanbeam.bailicode.com/`,
+		`data-i18n="about.websiteLabel"`,
+		`data-i18n="about.websiteHint"`,
 		`https://github.com/bailicode/lan-beam`,
+		`https://x.com/bailicode`,
+		`data-i18n="about.xHint"`,
 	} {
 		if !strings.Contains(indexHTML, needle) {
 			t.Errorf("embedded index.html missing %q", needle)
@@ -1608,7 +1615,17 @@ func TestAboutModalAssetsAndExternalOpenAllowlist(t *testing.T) {
 		t.Fatalf("non-allowlisted open-external = %d openedURL=%q, want 400 and empty", rec.Code, openedURL)
 	}
 
-	// Allowlisted GitHub URL opens in system browser.
+	// Allowlisted Website, GitHub and X URLs open in system browser.
+	const websiteURL = "https://lanbeam.bailicode.com/"
+	req = httptest.NewRequest(http.MethodPost, "/api/host/open-external", strings.NewReader(`{"url":"`+websiteURL+`"}`))
+	req.RemoteAddr = "127.0.0.1:56007"
+	req.Header.Set("X-LanBeam-Host-Token", m.HostToken())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || openedURL != websiteURL {
+		t.Fatalf("allowlisted Website open-external = %d openedURL=%q, want 200 %q", rec.Code, openedURL, websiteURL)
+	}
+
 	const repoURL = "https://github.com/bailicode/lan-beam"
 	req = httptest.NewRequest(http.MethodPost, "/api/host/open-external", strings.NewReader(`{"url":"`+repoURL+`"}`))
 	req.RemoteAddr = "127.0.0.1:56005"
@@ -1617,6 +1634,17 @@ func TestAboutModalAssetsAndExternalOpenAllowlist(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || openedURL != repoURL {
 		t.Fatalf("allowlisted open-external = %d openedURL=%q, want 200 %q", rec.Code, openedURL, repoURL)
+	}
+
+	const xURL = "https://x.com/bailicode"
+	openedURL = ""
+	req = httptest.NewRequest(http.MethodPost, "/api/host/open-external", strings.NewReader(`{"url":"`+xURL+`"}`))
+	req.RemoteAddr = "127.0.0.1:56006"
+	req.Header.Set("X-LanBeam-Host-Token", m.HostToken())
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || openedURL != xURL {
+		t.Fatalf("allowlisted X open-external = %d openedURL=%q, want 200 %q", rec.Code, openedURL, xURL)
 	}
 }
 
@@ -1650,6 +1678,16 @@ func TestEmbeddedWebUIPerformanceGuardrails(t *testing.T) {
 	if !strings.Contains(css, "content-visibility: auto;") {
 		t.Errorf("embedded style.css missing content-visibility: auto optimization")
 	}
+	for _, needle := range []string{
+		"@media (prefers-reduced-motion: reduce)",
+		"@media (pointer: coarse)",
+		"::view-transition-new(root)",
+		".topbar-tools",
+	} {
+		if !strings.Contains(css, needle) {
+			t.Errorf("embedded style.css missing UX guardrail %q", needle)
+		}
+	}
 	for name, content := range map[string]string{"tokens.css": tokensCSS, "style.css": css} {
 		if strings.Contains(content, "@import url(") || strings.Contains(content, "fonts.googleapis.com") {
 			t.Errorf("embedded %s must not load external font CDNs (pure LAN offline guarantee)", name)
@@ -1679,9 +1717,11 @@ func TestEmbeddedWebUIPerformanceGuardrails(t *testing.T) {
 		`lastTransferRenderAt`,
 		`lastHostQRUrl`,
 		`decoding: 'async'`,
+		`startViewTransition`,
+		`closePeersPopover`,
 	} {
 		if !strings.Contains(appJS, needle) {
-			t.Errorf("embedded app.js missing performance guardrail %q", needle)
+			t.Errorf("embedded app.js missing performance/UX guardrail %q", needle)
 		}
 	}
 }
@@ -1798,6 +1838,82 @@ func TestEmbeddedWebUIMobileTopbarGuardrails(t *testing.T) {
 	} {
 		if !strings.Contains(css, needle) {
 			t.Errorf("embedded style.css missing mobile topbar guardrail %q", needle)
+		}
+	}
+}
+
+func TestEmbeddedWebUITheSVGIconsGuardrails(t *testing.T) {
+	iconBytes, err := webFS.ReadFile("web/ui-icons.js")
+	if err != nil {
+		t.Fatalf("read embedded ui-icons.js: %v", err)
+	}
+	icons := string(iconBytes)
+	for _, needle := range []string{
+		"@thesvg/ui v5.1.0",
+		"https://thesvg.org/ui?v=outline",
+		"CC BY 4.0",
+		"global.LanBeamIcons = { ICONS, iconEl, hydrateStaticIcons }",
+	} {
+		if !strings.Contains(icons, needle) {
+			t.Errorf("embedded ui-icons.js missing thesvg attribution/helper %q", needle)
+		}
+	}
+
+	htmlBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(htmlBytes)
+	if strings.Contains(html, "<svg") {
+		t.Error("embedded index.html must not hand-write UI SVG icons; use data-thesvg-icon placeholders")
+	}
+	iconScript := `<script src="ui-icons.js"></script>`
+	appScript := `<script src="app.js"></script>`
+	if !strings.Contains(html, iconScript) || !strings.Contains(html, appScript) ||
+		strings.Index(html, iconScript) > strings.Index(html, appScript) {
+		t.Error("embedded index.html must load ui-icons.js before app.js")
+	}
+	for _, part := range strings.Split(html, `data-thesvg-icon="`)[1:] {
+		slug := part[:strings.Index(part, `"`)]
+		if !strings.Contains(icons, `"`+slug+`": "<svg`) {
+			t.Errorf("index.html references unknown @thesvg/ui icon slug %q", slug)
+		}
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	app := string(appBytes)
+	if !strings.Contains(app, "window.LanBeamIcons.iconEl(") {
+		t.Error("embedded app.js must create icons via window.LanBeamIcons.iconEl")
+	}
+	for _, forbidden := range []string{"ICON_DEFS", "createElementNS(SVG_NS"} {
+		if strings.Contains(app, forbidden) {
+			t.Errorf("embedded app.js still contains hand-written icon definition %q", forbidden)
+		}
+	}
+	mapStart := strings.Index(app, "const THESVG_ICON_MAP = {")
+	if mapStart < 0 {
+		t.Fatal("embedded app.js missing THESVG_ICON_MAP")
+	}
+	mapEnd := strings.Index(app[mapStart:], "\n  };")
+	if mapEnd < 0 {
+		t.Fatal("embedded app.js THESVG_ICON_MAP not properly closed")
+	}
+	for _, line := range strings.Split(app[mapStart:mapStart+mapEnd], "\n") {
+		colon := strings.Index(line, ": '")
+		if colon < 0 {
+			continue
+		}
+		rest := line[colon+3:]
+		quote := strings.Index(rest, "'")
+		if quote < 0 {
+			continue
+		}
+		slug := rest[:quote]
+		if !strings.Contains(icons, `"`+slug+`": "<svg`) {
+			t.Errorf("app.js THESVG_ICON_MAP references unknown @thesvg/ui icon slug %q", slug)
 		}
 	}
 }
@@ -2014,5 +2130,613 @@ func TestLocalizedBreadcrumbsZipLogAndJapaneseCancel(t *testing.T) {
 	}
 	if _, err := m.SetTrayIdleAutoPause(true, 9999); err == nil || !strings.Contains(err.Error(), "minutes") {
 		t.Fatalf("expected English idle minutes error after SetLanguage(en), got %v", err)
+	}
+}
+
+// TestEmbeddedWebUIContextMenuGuardrails locks the right-click menu prohibition
+// into the embedded workbench assets so regressions are caught by go test.
+func TestEmbeddedWebUIContextMenuGuardrails(t *testing.T) {
+	htmlBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(htmlBytes)
+	if !strings.Contains(html, `<body oncontextmenu="return false">`) {
+		t.Error("embedded index.html must disable body contextmenu via oncontextmenu")
+	}
+	if !strings.Contains(html, `document.addEventListener('contextmenu', function (e) { e.preventDefault(); });`) {
+		t.Error("embedded index.html must prevent default contextmenu events on document")
+	}
+}
+
+func TestEmbeddedWebUIMessageScrollAndTransferAutoHideGuardrails(t *testing.T) {
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	msgCardStart := strings.Index(css, ".msg-card {")
+	if msgCardStart < 0 {
+		t.Fatal("embedded style.css missing .msg-card rule")
+	}
+	msgCardEnd := strings.Index(css[msgCardStart:], "\n}")
+	if msgCardEnd < 0 {
+		t.Fatal("embedded style.css .msg-card rule is not closed")
+	}
+	msgCardRule := css[msgCardStart : msgCardStart+msgCardEnd]
+	if strings.Contains(msgCardRule, "content-visibility:") || strings.Contains(msgCardRule, "contain-intrinsic-size:") {
+		t.Error("message cards must use real heights: content-visibility/contain-intrinsic-size make scrollHeight estimated and break auto-scroll once a scrollbar appears")
+	}
+	if !strings.Contains(msgCardRule, "flex-shrink: 0;") {
+		t.Error(".msg-card in flex-column .messages-list must set flex-shrink: 0")
+	}
+	if !strings.Contains(css, "content-visibility: auto;") {
+		t.Error("embedded style.css must keep content-visibility optimization on non-message list rows")
+	}
+
+	jsBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	js := string(jsBytes)
+	if !strings.Contains(js, "const TRANSFER_PANEL_AUTO_HIDE_MS = 1000;") {
+		t.Error("embedded app.js must auto-hide the bottom-right transfer panel after 1 second")
+	}
+	if !strings.Contains(js, "transferHideTimer: null,") {
+		t.Error("embedded app.js state must track transferHideTimer")
+	}
+	renderStart := strings.Index(js, "function renderTransfers() {")
+	renderEnd := strings.Index(js[renderStart:], "\n  function pauseTransfer(")
+	if renderStart < 0 || renderEnd < 0 {
+		t.Fatal("embedded app.js missing renderTransfers function")
+	}
+	renderFn := js[renderStart : renderStart+renderEnd]
+	for _, needle := range []string{
+		"if (state.transferHideTimer) {",
+		"clearTimeout(state.transferHideTimer);",
+		"item.fileRef = null;",
+		"const hasOngoing = state.transfers.some((item) => item.status === 'uploading' || item.status === 'paused');",
+		"if (!hasOngoing) {",
+		"state.transferHideTimer = setTimeout(",
+		"TRANSFER_PANEL_AUTO_HIDE_MS",
+		"state.transfers = [];",
+		"renderTransfers();",
+	} {
+		if !strings.Contains(renderFn, needle) {
+			t.Errorf("renderTransfers missing auto-hide/resource-release guard %q", needle)
+		}
+	}
+
+	scrollStart := strings.Index(js, "function scrollMessagesToBottom() {")
+	scrollEnd := strings.Index(js[scrollStart:], "\n\n  function appendMessageCard(")
+	if scrollStart < 0 || scrollEnd < 0 {
+		t.Fatal("embedded app.js missing scrollMessagesToBottom helper")
+	}
+	scrollFn := js[scrollStart : scrollStart+scrollEnd]
+	if strings.Count(js, "list.scrollTop = list.scrollHeight;") != strings.Count(scrollFn, "list.scrollTop = list.scrollHeight;") {
+		t.Error("all message scroll-to-bottom assignments must go through scrollMessagesToBottom")
+	}
+	for _, caller := range []string{"appendMessageCard", "renderMessages"} {
+		fnStart := strings.Index(js, "function "+caller+"(")
+		if fnStart < 0 {
+			t.Fatalf("embedded app.js missing %s", caller)
+		}
+		fnEnd := strings.Index(js[fnStart:], "\n  }\n")
+		if fnEnd < 0 {
+			t.Fatalf("embedded app.js %s is not closed", caller)
+		}
+		if !strings.Contains(js[fnStart:fnStart+fnEnd], "scrollMessagesToBottom(") {
+			t.Errorf("%s must use scrollMessagesToBottom helper", caller)
+		}
+	}
+	for _, caller := range []string{"appendMessageCard", "renderMessages"} {
+		fnStart := strings.Index(js, "function "+caller+"(")
+		fnEnd := strings.Index(js[fnStart:], "\n  }\n")
+		fn := js[fnStart : fnStart+fnEnd]
+		if !strings.Contains(fn, "const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120;") {
+			t.Errorf("%s must compute nearBottom before inserting the new card", caller)
+		}
+		if !strings.Contains(fn, "scrollIfNearBottom && (nearBottom || state.messages.length <= 1 || state.streamStickBottom)") {
+			t.Errorf("%s must scroll to bottom when previously near bottom or sticky", caller)
+		}
+	}
+	if !strings.Contains(js, "setTimeout(() => stickMessagesToBottom(), 30)") {
+		t.Error("own message send must stick to bottom and show the latest message")
+	}
+}
+
+func TestEmbeddedWebUIOwnAttachmentScrollGuardrails(t *testing.T) {
+	jsBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	js := string(jsBytes)
+
+	extractFn := func(name string) string {
+		t.Helper()
+		start := strings.Index(js, "function "+name+"(")
+		if start < 0 {
+			t.Fatalf("embedded app.js missing function %s", name)
+		}
+		end := strings.Index(js[start:], "\n  }\n")
+		if end < 0 {
+			t.Fatalf("embedded app.js function %s is not closed", name)
+		}
+		return js[start : start+end]
+	}
+	for _, needle := range []string{
+		"streamStickBottom: true,",
+		`messagesList.addEventListener('scroll'`,
+		"state.streamStickBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight < 120;",
+	} {
+		if !strings.Contains(js, needle) {
+			t.Errorf("embedded app.js missing sticky-bottom state guard %q", needle)
+		}
+	}
+	scrollFn := extractFn("scrollMessagesToBottom")
+	if !strings.Contains(scrollFn, "state.streamStickBottom = true;") {
+		t.Error("scrollMessagesToBottom must enable sticky-bottom before assigning scrollTop")
+	}
+	stickFn := extractFn("stickMessagesToBottom")
+	if !strings.Contains(stickFn, "state.streamStickBottom = true;") || !strings.Contains(stickFn, "scrollMessagesToBottom();") {
+		t.Error("stickMessagesToBottom must force sticky-bottom and scroll")
+	}
+	watchFn := extractFn("watchCardMediaLayout")
+	for _, needle := range []string{"querySelectorAll('img, video')", "addEventListener('load'", "addEventListener('error'", "state.streamStickBottom", "scrollMessagesToBottom()"} {
+		if !strings.Contains(watchFn, needle) {
+			t.Errorf("watchCardMediaLayout missing media layout guard %q", needle)
+		}
+	}
+	for _, caller := range []string{"appendMessageCard", "renderMessages"} {
+		fn := extractFn(caller)
+		if !strings.Contains(fn, "watchCardMediaLayout(") {
+			t.Errorf("%s must watch lazy media layout changes", caller)
+		}
+		if !strings.Contains(fn, "state.streamStickBottom") {
+			t.Errorf("%s must honor sticky-bottom state", caller)
+		}
+	}
+	for _, uploader := range []string{"uploadSingleFiles", "uploadResumableFile", "uploadFolderTree"} {
+		start := strings.Index(js, "async function "+uploader+"(")
+		fnEnd := strings.Index(js[start:], "\n  }\n")
+		if start < 0 || fnEnd < 0 {
+			t.Fatalf("embedded app.js missing async uploader %s", uploader)
+		}
+		fn := js[start : start+fnEnd]
+		if !strings.Contains(fn, "stickMessagesToBottom()") {
+			t.Errorf("%s must scroll to the latest message when uploading to stream", uploader)
+		}
+	}
+	if !strings.Contains(extractFn("sendTextMessage"), "stickMessagesToBottom()") {
+		t.Error("sendTextMessage must use stickMessagesToBottom to reveal the sent message")
+	}
+}
+
+func TestShowSenderIPAdminToggleAndMessageOwnership(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestManager(t, dir, nil, HostActions{})
+	ts := newFakeRemoteTestServer(t, m.Handler())
+
+	remoteIP := "192.168.1.66:51423"
+	hostToken := m.HostToken()
+	doReq := func(method, path, remoteAddr, clientID, body string, host bool) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Test-Remote-IP", remoteAddr)
+		if clientID != "" {
+			req.Header.Set("X-LanBeam-Client-Id", clientID)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if host {
+			req.Header.Set("X-LanBeam-Host-Token", hostToken)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// SSE connected event exposes both clientId and the caller's own IP.
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/events?name=Phone", nil)
+	sseReq.Header.Set("X-Test-Remote-IP", remoteIP)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	type sseEvent struct {
+		name string
+		data string
+	}
+	events := make(chan sseEvent, 8)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		var name string
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event: ") {
+				name = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") {
+				events <- sseEvent{name: name, data: strings.TrimPrefix(line, "data: ")}
+			}
+		}
+	}()
+	var connected map[string]any
+	deadline := time.After(4 * time.Second)
+	for connected == nil {
+		select {
+		case ev := <-events:
+			if ev.name == "connected" {
+				if err := json.Unmarshal([]byte(ev.data), &connected); err != nil {
+					t.Fatalf("decode connected event: %v", err)
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for connected SSE event")
+		}
+	}
+	clientID, _ := connected["clientId"].(string)
+	if clientID == "" || connected["ip"] != "192.168.1.66" {
+		t.Fatalf("connected payload = %+v, want clientId and ip 192.168.1.66", connected)
+	}
+
+	// A message from the active SSE client carries its verified clientId.
+	resp := doReq(http.MethodPost, "/api/messages", remoteIP, clientID, `{"text":"hello from phone","sender":"Phone"}`, false)
+	var created Message
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatalf("decode created message: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || created.ClientID != clientID || created.SenderIP != "192.168.1.66" {
+		t.Fatalf("created message = %d %+v, want clientId=%q senderIP=192.168.1.66", resp.StatusCode, created, clientID)
+	}
+
+	// A spoofed clientId from the same IP is rejected and falls back to IP/name matching.
+	resp = doReq(http.MethodPost, "/api/messages", remoteIP, "fakepeerid", `{"text":"spoofed","sender":"Phone"}`, false)
+	var spoofed Message
+	if err := json.NewDecoder(resp.Body).Decode(&spoofed); err != nil {
+		t.Fatalf("decode spoofed message: %v", err)
+	}
+	resp.Body.Close()
+	if spoofed.ClientID != "" {
+		t.Fatalf("spoofed clientId accepted: %+v", spoofed)
+	}
+
+	// Default display toggle is off for both host and remote clients.
+	for _, tc := range []struct {
+		name string
+		addr string
+		host bool
+	}{
+		{"remote", remoteIP, false},
+		{"host", "127.0.0.1:51424", true},
+	} {
+		resp = doReq(http.MethodGet, "/api/info", tc.addr, "", "", tc.host)
+		var info map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+			t.Fatalf("decode /api/info (%s): %v", tc.name, err)
+		}
+		resp.Body.Close()
+		if info["showSenderIP"] != false {
+			t.Fatalf("%s /api/info showSenderIP = %v, want false", tc.name, info["showSenderIP"])
+		}
+	}
+
+	// Host enables IP display; both /api/info and /api/host/status reflect it.
+	resp = doReq(http.MethodPost, "/api/host/config", "127.0.0.1:51424", "", `{"showSenderIP":true}`, true)
+	var cfgRes struct {
+		Status HostStatus `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&cfgRes); err != nil {
+		t.Fatalf("decode /api/host/config: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !cfgRes.Status.ShowSenderIP {
+		t.Fatalf("host config = %d %+v, want showSenderIP=true", resp.StatusCode, cfgRes.Status)
+	}
+
+	resp = doReq(http.MethodGet, "/api/info", remoteIP, "", "", false)
+	var remoteInfo map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&remoteInfo); err != nil {
+		t.Fatalf("decode remote /api/info: %v", err)
+	}
+	resp.Body.Close()
+	if remoteInfo["showSenderIP"] != true {
+		t.Fatalf("remote /api/info showSenderIP = %v, want true", remoteInfo["showSenderIP"])
+	}
+
+	resp = doReq(http.MethodGet, "/api/host/status", "127.0.0.1:51424", "", "", true)
+	var status HostStatus
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		t.Fatalf("decode /api/host/status: %v", err)
+	}
+	resp.Body.Close()
+	if !status.ShowSenderIP {
+		t.Fatal("host status showSenderIP = false, want true")
+	}
+
+	// Host disables IP display again.
+	resp = doReq(http.MethodPost, "/api/host/config", "127.0.0.1:51424", "", `{"showSenderIP":false}`, true)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || m.Status().ShowSenderIP {
+		t.Fatalf("disable showSenderIP failed: status=%d current=%v", resp.StatusCode, m.Status().ShowSenderIP)
+	}
+}
+
+func TestEmbeddedWebUIChatBubbleAndIPDisplayGuardrails(t *testing.T) {
+	htmlBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	if !strings.Contains(html, `id="hs-show-ip"`) || !strings.Contains(html, `data-i18n="settings.showSenderIP"`) {
+		t.Error("host settings must expose the admin-controlled sender IP toggle")
+	}
+
+	jsBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(jsBytes)
+	for _, needle := range []string{
+		`function isOwnMessage(msg)`,
+		`X-LanBeam-Client-Id`,
+		`state.showSenderIP && msg.senderIP`,
+		`className: 'msg-ip'`,
+		`msg-card ${own ? 'own' : 'other'}`,
+		`nextShowIP !== state.showSenderIP`,
+		`function showCopyFeedback(btn)`,
+		`createIcon('copy', 14)`,
+		`className: 'icon-btn msg-action-btn`,
+	} {
+		if !strings.Contains(js, needle) {
+			t.Errorf("embedded app.js missing chat bubble/IP guard %q", needle)
+		}
+	}
+
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(cssBytes)
+	for _, needle := range []string{
+		`.msg-card.own { flex-direction: row-reverse; }`,
+		`.msg-bubble {`,
+		`.msg-card.own .msg-bubble {`,
+		`.msg-ip {`,
+		`.msg-bubble-main {`,
+		`.msg-action-btn {`,
+	} {
+		if !strings.Contains(css, needle) {
+			t.Errorf("embedded style.css missing two-sided bubble style %q", needle)
+		}
+	}
+}
+
+func TestEmbeddedUIMobileSendButtonAndOwnHistoryGuardrails(t *testing.T) {
+	assets := map[string]string{}
+	for _, name := range []string{"web/tokens.css", "web/style.css", "web/app.js"} {
+		b, err := webFS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assets[name] = string(b)
+	}
+	tokens, css, js := assets["web/tokens.css"], assets["web/style.css"], assets["web/app.js"]
+
+	// 1. UC / legacy Blink compatibility: never rely on color-mix() for core chat & button colors.
+	for name, content := range assets {
+		if name == "web/app.js" {
+			continue
+		}
+		if strings.Contains(content, "color-mix(") {
+			t.Errorf("embedded %s must use literal hex/rgba tokens (color-mix breaks UC/legacy mobile browsers)", name)
+		}
+	}
+	for _, token := range []string{"--chat-me:", "--chat-me-line:", "--line:", "--line-strong:", "--surface-alt:", "--accent-hover:"} {
+		if n := strings.Count(tokens, token); n < 3 {
+			t.Errorf("tokens.css must define %s for light, prefers-dark and explicit dark themes (got %d)", token, n)
+		}
+	}
+
+	// 2. Mobile composer: send button stays on the first row, visible even with IME / forced colors.
+	footerStart := strings.Index(css, ".composer-footer {")
+	footerEnd := strings.Index(css[footerStart:], "}")
+	if footerStart < 0 || footerEnd < 0 || !strings.Contains(css[footerStart:footerStart+footerEnd], "flex-wrap: nowrap") {
+		t.Error(".composer-footer must use flex-wrap: nowrap so the send button never wraps below the IME")
+	}
+	for _, needle := range []string{
+		".composer-toolbar {",
+		"overflow-x: auto;",
+		"#btn-send.btn-primary,",
+		"@media (forced-colors: active)",
+		"forced-color-adjust: none;",
+	} {
+		if !strings.Contains(css, needle) {
+			t.Errorf("embedded style.css missing mobile send button guard %q", needle)
+		}
+	}
+
+	// 3. Own history after reload: clientId is per-connection and must fall through to IP/name.
+	if strings.Contains(js, "if (msg.clientId && state.clientId) return msg.clientId === state.clientId;") {
+		t.Error("isOwnMessage must not short-circuit on clientId mismatch after page reload")
+	}
+	start := strings.Index(js, "function isOwnMessage(msg) {")
+	end := strings.Index(js, "\n  function createAvatarNode(")
+	if start < 0 || end <= start {
+		t.Fatal("embedded app.js isOwnMessage function not found")
+	}
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping Node-backed own-message behavior check")
+	}
+	harness := `const assert = require('assert');
+const state = { clientId: 'new-session-id', selfIP: '192.168.31.213', deviceName: 'Android · Chrome' };
+` + js[start:end] + `
+assert.strictEqual(isOwnMessage({ clientId: 'old-session-id', senderIP: '192.168.31.213', sender: 'Android · Chrome' }), true, 'own history after reload must stay on own side');
+assert.strictEqual(isOwnMessage({ clientId: 'new-session-id', senderIP: '10.0.0.9', sender: 'Other Device' }), true, 'own live message by clientId');
+assert.strictEqual(isOwnMessage({ clientId: 'other-client', senderIP: '10.0.0.9', sender: 'Other Device' }), false, 'remote message must stay on other side');
+assert.strictEqual(isOwnMessage({ senderIP: '192.168.31.213', sender: 'Android · Chrome' }), true, 'own history without clientId');
+`
+	cmd := exec.Command(nodePath, "-e", harness)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Node-backed isOwnMessage behavior check failed: %v\n%s", err, out)
+	}
+}
+
+func TestMessageDeleteOwnershipAndEmbeddedUIGuardrails(t *testing.T) {
+	dir := t.TempDir()
+	m := newTestManager(t, dir, nil, HostActions{})
+	ts := newFakeRemoteTestServer(t, m.Handler())
+
+	phoneIP := "192.168.1.66:51423"
+	otherIP := "192.168.1.77:51424"
+	doReq := func(method, path, remoteAddr, body string, host bool) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Test-Remote-IP", remoteAddr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if host {
+			req.Header.Set("X-LanBeam-Host-Token", m.HostToken())
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	post := func(remoteAddr, text, sender string) Message {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"text": text, "sender": sender})
+		resp := doReq(http.MethodPost, "/api/messages", remoteAddr, string(body), false)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /api/messages from %s = %d, want 201", remoteAddr, resp.StatusCode)
+		}
+		var msg Message
+		if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+
+	listMessages := func() []Message {
+		t.Helper()
+		resp := doReq(http.MethodGet, "/api/messages", phoneIP, "", false)
+		defer resp.Body.Close()
+		var payload struct {
+			Messages []Message `json:"messages"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Messages
+	}
+	phoneMsg := post(phoneIP, "phone owns this", "Phone")
+	otherMsg := post(otherIP, "desktop owns this", "Desktop")
+
+	// Non-owner (other device or host) must not be able to delete someone else's card.
+	for _, tc := range []struct {
+		name string
+		addr string
+		host bool
+	}{
+		{"other remote", otherIP, false},
+		{"host", "127.0.0.1:54000", true},
+	} {
+		resp := doReq(http.MethodDelete, "/api/messages/"+phoneMsg.ID, tc.addr, "", tc.host)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s delete phone message = %d body=%s, want 403", tc.name, resp.StatusCode, body)
+		}
+	}
+	if got := listMessages(); len(got) != 2 {
+		t.Fatalf("forbidden deletes mutated store: %+v", got)
+	}
+
+	// Missing ID remains 404.
+	resp := doReq(http.MethodDelete, "/api/messages/does-not-exist", phoneIP, "", false)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("DELETE missing message = %d, want 404", resp.StatusCode)
+	}
+
+	// Owner deletes own card -> 200 and SSE delete broadcast to other devices.
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/events?name=Desktop", nil)
+	sseReq.Header.Set("X-Test-Remote-IP", otherIP)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	events := make(chan string, 8)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		name := ""
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event: ") {
+				name = strings.TrimPrefix(line, "event: ")
+			} else if name == "message.deleted" && strings.HasPrefix(line, "data: ") {
+				events <- strings.TrimPrefix(line, "data: ")
+			}
+		}
+	}()
+	resp = doReq(http.MethodDelete, "/api/messages/"+phoneMsg.ID, phoneIP, "", false)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner DELETE own message = %d, want 200", resp.StatusCode)
+	}
+	select {
+	case data := <-events:
+		if !strings.Contains(data, phoneMsg.ID) {
+			t.Fatalf("message.deleted payload = %s, want id %s", data, phoneMsg.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for message.deleted SSE broadcast")
+	}
+	got := listMessages()
+	if len(got) != 1 || got[0].ID != otherMsg.ID {
+		t.Fatalf("store after owner delete = %+v, want only other message", got)
+	}
+
+	// Embedded UI: copy stays available for everyone; delete only for own messages.
+	jsBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(jsBytes)
+	start := strings.Index(js, "function createMessageCard(msg, ro) {")
+	end := strings.Index(js, "\n  function renderMessages(")
+	if start < 0 || end <= start {
+		t.Fatal("embedded app.js createMessageCard not found")
+	}
+	card := js[start:end]
+	if !strings.Contains(card, "if (!ro && own) {") {
+		t.Error("createMessageCard must gate the delete button on own message ownership")
+	}
+	copyIdx := strings.Index(card, "const copyBtn = el(")
+	deleteIdx := strings.Index(card, "msg-action-danger")
+	if copyIdx < 0 || deleteIdx <= copyIdx {
+		t.Fatal("createMessageCard must render copy before any delete button")
+	}
+	if strings.Index(card, "if (!ro && own) {") < copyIdx {
+		t.Error("copy button must stay outside the ownership gate so other devices' messages remain copyable")
 	}
 }

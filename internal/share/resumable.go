@@ -434,7 +434,7 @@ func (s *Server) handleResumableInit(w http.ResponseWriter, r *http.Request) {
 			targetName = path.Base(cleanSub)
 			if subDir != "." && subDir != "" {
 				targetDir = filepath.Join(baseAbs, filepath.FromSlash(subDir))
-				if !isWithinRoot(s.opts.RootDir, targetDir) {
+				if !isWithinRoot(s.opts.StorageRoot, targetDir) && !isWithinRoot(s.opts.RootDir, targetDir) {
 					writeJSONError(w, http.StatusBadRequest, i18n.T(reqLang, "server.resumable.err.path_escapes_root"))
 					return
 				}
@@ -772,6 +772,7 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 			Type:        "file",
 			Sender:      sender,
 			SenderIP:    clientIP(r),
+			ClientID:    s.senderClientID(r),
 			Attachments: []Attachment{att},
 		})
 		if addErr != nil {
@@ -787,6 +788,7 @@ func (s *Server) handleResumableComplete(w http.ResponseWriter, r *http.Request)
 		"attachment": att,
 		"message":    createdMsg,
 	})
+	s.notifyInboxUpload()
 }
 
 func (s *Server) handleResumableDelete(w http.ResponseWriter, r *http.Request) {

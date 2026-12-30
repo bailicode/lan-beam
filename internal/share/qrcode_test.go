@@ -1,6 +1,7 @@
 package share
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -12,12 +13,11 @@ func TestEncodeQRVersionsAndInvariants(t *testing.T) {
 		wantVersion int
 		wantSize    int
 	}{
-		{"v1_short", "http://10.0.0.1:8", 1, 21},
-		{"v2_url", "http://192.168.1.100:8080/", 2, 25},
-		{"v3_long_url", strings.Repeat("a", 50), 3, 29},
-		{"v5_medium", strings.Repeat("b", 100), 5, 37},
-		{"v7_version_info", strings.Repeat("c", 150), 7, 45},
-		{"v10_max", strings.Repeat("d", 250), 10, 57},
+		{"v3_short", "http://10.0.0.1:8", 3, 29},
+		{"v4_url", "http://192.168.1.100:8080/", 4, 33},
+		{"v6_long_url", strings.Repeat("a", 50), 6, 41},
+		{"v8_version_info", strings.Repeat("c", 70), 8, 49},
+		{"v10_max", strings.Repeat("d", 119), 10, 57},
 	}
 
 	for _, tc := range cases {
@@ -67,7 +67,7 @@ func TestEncodeQRVersionsAndInvariants(t *testing.T) {
 				t.Errorf("dark module at (%d, 8) must be true", qr.Size-8)
 			}
 
-			// Verify format info copies match
+			// Verify format info copies match and use ECC Level H (0b10)
 			copy1 := [15]bool{
 				qr.Modules[8][0], qr.Modules[8][1], qr.Modules[8][2], qr.Modules[8][3],
 				qr.Modules[8][4], qr.Modules[8][5], qr.Modules[8][7], qr.Modules[8][8],
@@ -83,6 +83,24 @@ func TestEncodeQRVersionsAndInvariants(t *testing.T) {
 			}
 			if copy1 != copy2 {
 				t.Errorf("format info copies mismatch: %v vs %v", copy1, copy2)
+			}
+			gotBits := 0
+			for i, bit := range copy1 {
+				if bit {
+					gotBits |= 1 << uint(14-i)
+				}
+			}
+			matchedH := false
+			for mask := 0; mask < 8; mask++ {
+				if computeFormatInfoBits(0b10, mask) == gotBits {
+					matchedH = true
+				}
+				if computeFormatInfoBits(0b01, mask) == gotBits {
+					t.Fatalf("format info still uses ECC Level L (mask %d)", mask)
+				}
+			}
+			if !matchedH {
+				t.Fatalf("format info 0x%04x does not match any ECC Level H mask", gotBits)
 			}
 
 			// Render checks
@@ -103,7 +121,49 @@ func TestEncodeQRVersionsAndInvariants(t *testing.T) {
 }
 
 func TestEncodeQRTooLarge(t *testing.T) {
-	if _, err := EncodeQR(strings.Repeat("x", 272)); err == nil {
-		t.Fatal("expected error for payload exceeding Version 10 capacity")
+	if _, err := EncodeQR(strings.Repeat("x", 120)); err == nil {
+		t.Fatal("expected error for payload exceeding Version 10 Level H capacity (119 bytes)")
+	}
+}
+
+func TestRenderSVGCenterLogoGuardrails(t *testing.T) {
+	qr, err := EncodeQR("http://192.168.1.100:7010")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svg := qr.RenderSVG()
+	for _, want := range []string{
+		`lb-qr-logo-bg`, // namespaced gradient from web/logo.svg
+		`M 138.70 100`,  // the white "L" glyph path of the project logo
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"`,
+		`fill="#ffffff"`, // white knockout behind the logo
+		`fill="#111827"`, // QR dark modules
+	} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("RenderSVG missing %q", want)
+		}
+	}
+	if strings.Contains(qr.RenderTerminal(false), "138.70") {
+		t.Fatal("terminal QR should stay a pure QR code without the logo")
+	}
+
+	// Center knockout must stay well inside the 30% ECC Level H budget.
+	for _, size := range []int{21, 25, 29, 33, 37, 41, 45, 49, 53, 57} {
+		logo := qrLogoModules(size)
+		if logo < 5 || logo > 11 || logo%2 == 0 {
+			t.Fatalf("invalid logo modules %d for QR size %d", logo, size)
+		}
+		ratio := float64(logo*logo) / float64(size*size)
+		if ratio > 0.10 {
+			t.Fatalf("logo area %.1f%% exceeds 10%% ECC H safety budget for size %d", ratio*100, size)
+		}
+		start := (size - logo) / 2
+		wantRect := fmt.Sprintf(`<rect x="%d" y="%d" width="%d" height="%d" fill="#ffffff"/>`,
+			start+4, start+4, logo, logo)
+		testQR := &QRCode{Size: size, Modules: newBoolMatrix(size)}
+		if !strings.Contains(testQR.RenderSVG(), wantRect) {
+			t.Errorf("size %d: expected centered white knockout %q", size, wantRect)
+		}
 	}
 }

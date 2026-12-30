@@ -204,6 +204,54 @@
     }
   }
 
+  // Standalone high-entropy mixed alphanumeric strings (e.g. eypf5gzzFynqq3kL)
+  // are treated as raw tokens/access codes without a recognizable vendor prefix.
+  const RANDOM_TOKEN_RE = /(^|[^A-Za-z0-9_-])([A-Za-z0-9]{12,32})(?![A-Za-z0-9_-])/g;
+
+  function shannonEntropy(str) {
+    const counts = Object.create(null);
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      counts[ch] = (counts[ch] || 0) + 1;
+    }
+    let entropy = 0;
+    for (const ch in counts) {
+      const p = counts[ch] / str.length;
+      entropy -= p * Math.log2(p);
+    }
+    return entropy;
+  }
+
+  function looksLikeRandomSecret(token, prefix) {
+    // Long digit-only runs (access codes, card numbers) are sensitive;
+    // epoch millisecond timestamps are not.
+    if (/^[0-9]+$/.test(token)) {
+      return token.length >= 12 &&
+        !/^1[5-9][0-9]{11}$/.test(token) &&
+        shannonEntropy(token) >= 3.0;
+    }
+    if (/^[0-9a-fA-F]+$/.test(token)) return false;
+    if (!/[a-z]/.test(token) || !/[A-Z]/.test(token) || !/[0-9]/.test(token)) return false;
+    if (/^AAAA/.test(token)) return false;
+    if (/(?:ssh-(?:rsa|ed25519|dss|ecdsa)|PUBLIC KEY)[^\s]*\s*$/.test(prefix)) return false;
+    if (/(.{2,6})\1/.test(token)) return false;
+    return shannonEntropy(token) >= 3.5;
+  }
+
+  function collectRandomTokenSpans(text, spans) {
+    RANDOM_TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = RANDOM_TOKEN_RE.exec(text)) !== null) {
+      const start = m.index + m[1].length;
+      const token = m[2];
+      if (!looksLikeRandomSecret(token, text.slice(0, start))) continue;
+      const end = start + token.length;
+      if (!isRangeCovered(spans, start, end)) {
+        spans.push({ start, end, reason: 'random-secret' });
+      }
+    }
+  }
+
   function collectLineKVSpans(line, offset, spans) {
     const lineSpans = [];
 
@@ -354,6 +402,7 @@
     collectBearerSpans(text, spans);
     collectJWTSpans(text, spans);
     collectAPIKeySpans(text, spans);
+    collectRandomTokenSpans(text, spans);
 
     // Line-by-line scan preserving exact offsets (handles \r\n and \n).
     let pos = 0;

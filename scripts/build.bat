@@ -7,7 +7,18 @@ set "APP_NAME=LanBeam"
 set "OUT_DIR=output"
 set "INTERACTIVE=0"
 set "VER_LDFLAGS="
-if not "%VERSION%"=="" set "VER_LDFLAGS= -X main.appVersion=%VERSION%"
+set "FAIL_CODE="
+set "DEV_ARGS="
+:: Never inherit cross-compilation variables from the caller's shell.
+set "GOOS="
+set "GOARCH="
+set "CGO_ENABLED="
+if not "%VERSION%"=="" set "VER_LDFLAGS= -X main.appVersion=%VERSION:"=%"
+
+:: Remove any stale icon resources left behind by an interrupted build.
+call :clean_win_syso
+:: Remove stray temporary Go files in the root package (e.g. qa_*_tmp.go) that break `go build .`.
+call :clean_tmp_go
 
 where go >nul 2>&1
 if errorlevel 1 (
@@ -17,14 +28,39 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "GO_VER="
+for /f "tokens=3 delims= " %%V in ('go version 2^>nul') do set "GO_VER=%%V"
+if defined GO_VER set "GO_VER=%GO_VER:go=%"
+set "GO_MAJOR="
+set "GO_MINOR="
+for /f "tokens=1,2 delims=." %%A in ("%GO_VER%") do (
+    set "GO_MAJOR=%%A"
+    set "GO_MINOR=%%B"
+)
+if not defined GO_MAJOR (
+    echo [ERROR] Unable to parse Go version from "go version". Please install Go 1.22+.
+    if "%~1"=="" pause
+    exit /b 1
+)
+if not defined GO_MINOR set "GO_MINOR=0"
+if %GO_MAJOR% LSS 1 goto :go_too_old
+if %GO_MAJOR% EQU 1 if %GO_MINOR% LSS 22 goto :go_too_old
+
 if "%~1"=="" (
     set "INTERACTIVE=1"
     goto :menu
 )
 
 set "ACTION=%~1"
+for /f "tokens=1,* delims= " %%A in ("%*") do set "DEV_ARGS=%%B"
 shift
 goto :dispatch
+
+:go_too_old
+echo [ERROR] Go %GO_VER% is too old. LanBeam requires Go 1.22+.
+echo Download: https://go.dev/dl/
+if "%~1"=="" pause
+exit /b 1
 
 :menu
 cls
@@ -67,6 +103,8 @@ if /i "%ACTION%"=="test" goto :do_test
 if /i "%ACTION%"=="fmt" goto :do_fmt
 if /i "%ACTION%"=="clean" goto :do_clean
 if /i "%ACTION%"=="help" goto :do_help
+if /i "%ACTION%"=="-h" goto :do_help
+if /i "%ACTION%"=="--help" goto :do_help
 echo [ERROR] Unknown command: %ACTION%
 goto :do_help_err
 
@@ -80,7 +118,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui%VER_LDFLAGS%" -o "%OUT_DIR%\%AP
 set "BUILD_ERR=%ERRORLEVEL%"
 call :clean_win_syso
 if not "%BUILD_ERR%"=="0" (
-    set "ERRORLEVEL=%BUILD_ERR%"
+    set "FAIL_CODE=%BUILD_ERR%"
     goto :fail
 )
 call :print_size "%OUT_DIR%\%APP_NAME%.exe"
@@ -111,7 +149,7 @@ go build -trimpath -ldflags "-s -w%VER_LDFLAGS%" -o "%OUT_DIR%\%APP_NAME%-cli.ex
 set "BUILD_ERR=%ERRORLEVEL%"
 call :clean_win_syso
 if not "%BUILD_ERR%"=="0" (
-    set "ERRORLEVEL=%BUILD_ERR%"
+    set "FAIL_CODE=%BUILD_ERR%"
     goto :fail
 )
 call :print_size "%OUT_DIR%\%APP_NAME%-cli.exe"
@@ -141,22 +179,37 @@ set "BUILD_ERR=%ERRORLEVEL%"
 :do_all_done
 call :clean_win_syso
 if not "%BUILD_ERR%"=="0" (
-    set "ERRORLEVEL=%BUILD_ERR%"
+    set "FAIL_CODE=%BUILD_ERR%"
     goto :fail
 )
 echo [DONE] All binaries written to %OUT_DIR%\
 goto :done
 
 :gen_win_syso
+setlocal
 echo [ICON] Generating Windows COFF icon resources (.syso)...
+set "GOOS=windows"
+set "GOARCH=amd64"
+set "CGO_ENABLED=0"
 go run ./cmd/release-helper syso --arch all --out-dir .
-exit /b %ERRORLEVEL%
+set "SYSO_ERR=%ERRORLEVEL%"
+endlocal & exit /b %SYSO_ERR%
 
 :clean_win_syso
 del /q resource_windows_amd64.syso resource_windows_arm64.syso >nul 2>&1
 exit /b 0
 
+:clean_tmp_go
+for %%F in ("*_tmp.go" "tmp_*.go") do (
+    if exist "%%~F" (
+        echo [CLEAN] Removing stray temporary Go file: %%~nxF
+        del /q "%%~F" >nul 2>&1
+    )
+)
+exit /b 0
+
 :cross_build
+setlocal
 set "GOOS=%~1"
 set "GOARCH=%~2"
 set "TARGET=%~3"
@@ -165,9 +218,10 @@ set "CGO_ENABLED=0"
 for %%F in ("%TARGET%") do if not exist "%%~dpF" mkdir "%%~dpF"
 echo   -^> %GOOS%/%GOARCH% : %TARGET%
 go build -trimpath -ldflags "%LDFLAGS%" -o "%TARGET%" .
-if errorlevel 1 exit /b 1
+set "BUILD_RC=%ERRORLEVEL%"
+if not "%BUILD_RC%"=="0" (endlocal & exit /b 1)
 call :print_size "%TARGET%"
-exit /b 0
+endlocal & exit /b 0
 
 :print_size
 set "SIZE=?"
@@ -176,12 +230,12 @@ echo      OK (%SIZE% bytes) : %~1
 exit /b 0
 
 :do_dev
-if "%~1"=="" (
+if not defined DEV_ARGS (
     echo [DEV] Starting LanBeam...
     go run .
 ) else (
-    echo [DEV] Running: go run . %1 %2 %3 %4 %5 %6 %7 %8 %9
-    go run . %1 %2 %3 %4 %5 %6 %7 %8 %9
+    echo [DEV] Running: go run . %DEV_ARGS%
+    go run . %DEV_ARGS%
 )
 if errorlevel 1 goto :fail
 goto :done
@@ -224,6 +278,7 @@ goto :done
 :show_help
 echo Usage: scripts\build.bat [command] [args...]
 echo   (no args) Interactive menu (for double-clicking)
+echo   help     Show this help (also -h / --help)
 echo   build     Build Windows GUI desktop binary (%OUT_DIR%\%APP_NAME%.exe)
 echo   cli       Build Windows console CLI binary (%OUT_DIR%\%APP_NAME%-cli.exe)
 echo   all       Cross-compile Win GUI/Mac/Linux (amd64+arm64)
@@ -235,13 +290,15 @@ echo   clean     Remove %OUT_DIR%\ directory
 exit /b 0
 
 :fail
+if defined FAIL_CODE (set "ERR=%FAIL_CODE%") else (set "ERR=%ERRORLEVEL%")
 echo.
-echo [FAILED] Exit code: %ERRORLEVEL%
-set "ERR=%ERRORLEVEL%"
+echo [FAILED] Exit code: %ERR%
+call :clean_win_syso
 if "%INTERACTIVE%"=="1" pause
 exit /b %ERR%
 
 :done
+call :clean_win_syso
 echo.
 if "%INTERACTIVE%"=="1" pause
 exit /b 0

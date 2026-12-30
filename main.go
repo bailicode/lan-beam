@@ -180,6 +180,7 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.opts.DirPaused, "pause-dir", false, i18n.T(helpLang, "cli.flag.pause_dir"))
 	fs.BoolVar(&cfg.opts.AllowDelete, "allow-delete", false, i18n.T(helpLang, "cli.flag.allow_delete"))
 	fs.BoolVar(&cfg.opts.Persist, "persist", false, i18n.T(helpLang, "cli.flag.persist"))
+	fs.BoolVar(&cfg.opts.ShowSenderIP, "show-ip", false, i18n.T(helpLang, "cli.flag.show_ip"))
 	fs.BoolVar(&cfg.opts.HTTPS, "https", false, i18n.T(helpLang, "cli.flag.https"))
 	fs.StringVar(&cfg.opts.TLSCertFile, "tls-cert", "", i18n.T(helpLang, "cli.flag.tls_cert"))
 	fs.StringVar(&cfg.opts.TLSKeyFile, "tls-key", "", i18n.T(helpLang, "cli.flag.tls_key"))
@@ -197,12 +198,16 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.opts.Debug, "d", false, i18n.T(helpLang, "cli.flag.d"))
 	fs.BoolVar(&cfg.showVersion, "version", false, i18n.T(helpLang, "cli.flag.version"))
 	fs.BoolVar(&cfg.showVersion, "v", false, i18n.T(helpLang, "cli.flag.v"))
+	fs.BoolVar(&cfg.showHelp, "help", false, i18n.T(helpLang, "cli.flag.help"))
+	fs.BoolVar(&cfg.showHelp, "h", false, i18n.T(helpLang, "cli.flag.help"))
 
 	fs.Usage = func() {
 		fmt.Fprintf(out, "%s\n\n", i18n.T(helpLang, "cli.usage.header", appName, appVersion))
+		fmt.Fprintf(out, "%s\n\n", i18n.T(helpLang, "cli.usage.repo_line", "https://github.com/bailicode/lan-beam"))
 		fmt.Fprintln(out, i18n.T(helpLang, "cli.usage.section_usage"))
 		fmt.Fprintln(out, i18n.T(helpLang, "cli.usage.desktop_line"))
 		fmt.Fprintln(out, i18n.T(helpLang, "cli.usage.cli_line"))
+		fmt.Fprintln(out, i18n.T(helpLang, "cli.usage.dir_line"))
 		fmt.Fprintf(out, "\n%s\n", i18n.T(helpLang, "cli.usage.section_examples"))
 		fmt.Fprintln(out, "  LanBeam ./files")
 		fmt.Fprintln(out, "  LanBeam --tray")
@@ -214,13 +219,25 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 		fs.PrintDefaults()
 	}
 
+	// `LanBeam help` (and `LanBeam help --lang en`) prints the same localized help.
+	if len(args) > 0 && strings.EqualFold(args[0], "help") {
+		fs.Usage()
+		cfg.showHelp = true
+		return cfg, nil
+	}
+
 	reordered := reorderFlagsAndPositional(args)
 	if err := fs.Parse(reordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			fs.Usage()
 			cfg.showHelp = true
 			return cfg, nil
 		}
 		return cfg, err
+	}
+	if cfg.showHelp {
+		fs.Usage()
+		return cfg, nil
 	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "p" {
@@ -250,9 +267,28 @@ func parseCLIArgs(args []string, out io.Writer) (cliConfig, error) {
 }
 
 func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
+	return mergeDesktopPrefsWithStorage(cfg, prefs, desktop.DefaultDataDir())
+}
+
+func mergeDesktopPrefsWithStorage(cfg cliConfig, prefs desktop.Preferences, dataDir string) share.Options {
 	opts := cfg.opts
-	if !cfg.hasRootArg {
-		opts.RootDir = desktop.ResolveFallbackRootDir(prefs.RootDir)
+	// Default desktop startup shares no directory: stream files and history live
+	// in an app-private data dir, and directory sharing requires an explicit opt-in.
+	opts.StorageRoot = dataDir
+	if cfg.hasRootArg {
+		opts.RootDir = cfg.opts.RootDir
+		opts.NoDirShare = false
+	} else if prefs.DirShared && prefs.RootDir != "" {
+		if info, err := os.Stat(prefs.RootDir); err == nil && info.IsDir() {
+			opts.RootDir = prefs.RootDir
+			opts.NoDirShare = false
+		} else {
+			opts.RootDir = dataDir
+			opts.NoDirShare = true
+		}
+	} else {
+		opts.RootDir = dataDir
+		opts.NoDirShare = true
 	}
 	if !cfg.explicit["port"] && prefs.Port > 0 && prefs.Port <= 65535 {
 		if !(prefs.ConfigVersion < desktop.CurrentConfigVersion && prefs.Port == desktop.LegacyDefaultPort) {
@@ -261,6 +297,13 @@ func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
 	}
 	if !cfg.explicit["inbox"] && prefs.InboxDir != "" {
 		opts.InboxDir = prefs.InboxDir
+	}
+	opts.InboxCleanupDisabled = prefs.InboxCleanupDisabled
+	if prefs.InboxMaxMB >= share.MinInboxMaxMB && prefs.InboxMaxMB <= share.MaxInboxMaxMB {
+		opts.InboxMaxMB = prefs.InboxMaxMB
+	}
+	if prefs.InboxRetainDays >= share.MinInboxRetainDays && prefs.InboxRetainDays <= share.MaxInboxRetainDays {
+		opts.InboxRetainDays = prefs.InboxRetainDays
 	}
 	if !cfg.explicit["pin"] && prefs.PIN != "" {
 		opts.PIN = prefs.PIN
@@ -276,6 +319,9 @@ func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
 	}
 	if !cfg.explicit["persist"] && prefs.Persist {
 		opts.Persist = true
+	}
+	if !cfg.explicit["show-ip"] && prefs.ShowSenderIP {
+		opts.ShowSenderIP = true
 	}
 	if prefs.TrayIdleAutoPauseDisabled {
 		opts.TrayIdleAutoPauseDisabled = true
@@ -308,6 +354,7 @@ func mergeDesktopPrefs(cfg cliConfig, prefs desktop.Preferences) share.Options {
 	opts.LastUpdateCheckAt = prefs.LastUpdateCheckAt
 	opts.UpdateCheckDay = prefs.UpdateCheckDay
 	opts.UpdateCheckCountToday = prefs.UpdateCheckCountToday
+	opts.NetworkDecisions = share.NormalizeNetworkDecisions(prefs.NetworkDecisions)
 	return opts
 }
 
@@ -320,25 +367,38 @@ func tuneRuntimeMemory() {
 	}
 }
 
+func wantsConsole(args []string) bool {
+	for _, arg := range args {
+		switch strings.ToLower(arg) {
+		case "-h", "--help", "-help", "help", "-v", "--version", "-version", "--cli", "-cli":
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	tuneRuntimeMemory()
+	// Attach/allocate console before parsing args so `-h` / `--help` / `help` and
+	// errors are visible from a Windows GUI executable, while preserving redirection.
+	if wantsConsole(os.Args[1:]) {
+		desktop.EnsureConsoleForCLI()
+	} else {
+		desktop.AttachParentConsole()
+	}
 	cfg, err := parseCLIArgs(os.Args[1:], os.Stderr)
 	if err != nil {
-		desktop.AttachParentConsole()
 		fmt.Fprintf(os.Stderr, "%s\n", i18n.T(cfg.opts.EffectiveLanguage(), "cli.err.args", err))
 		os.Exit(1)
 	}
 	if cfg.showHelp {
-		desktop.AttachParentConsole()
 		return
 	}
 	if cfg.showVersion {
-		desktop.AttachParentConsole()
 		fmt.Printf("%s v%s\n", appName, appVersion)
 		return
 	}
 	if cfg.cliMode {
-		desktop.AttachParentConsole()
 		runCLI(cfg)
 		return
 	}
@@ -376,7 +436,14 @@ func runDesktop(cfg cliConfig) {
 		prefs.Port = share.DefaultPort
 		prefs.ConfigVersion = desktop.CurrentConfigVersion
 	}
-	opts := mergeDesktopPrefs(cfg, prefs)
+	opts := mergeDesktopPrefsWithStorage(cfg, prefs, storage.DataDir)
+	if opts.StorageRoot != "" {
+		if err := os.MkdirAll(opts.StorageRoot, 0o755); err != nil {
+			desktop.AttachParentConsole()
+			fmt.Fprintf(os.Stderr, "%s\n", i18n.T(opts.EffectiveLanguage(), "cli.err.init", err))
+			os.Exit(1)
+		}
+	}
 	lang := opts.EffectiveLanguage()
 	opts.TLSDir = storage.TLSDir
 	opts.Portable = storage.Portable

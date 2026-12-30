@@ -38,6 +38,17 @@ clean_win_syso() {
   rm -f resource_windows_amd64.syso resource_windows_arm64.syso
 }
 
+clean_tmp_go() {
+  local f
+  for f in *_tmp.go tmp_*.go; do
+    [[ -f "$f" ]] || continue
+    echo "[清理] 移除根目录残留临时 Go 文件: $f"
+    rm -f -- "$f"
+  done
+}
+
+clean_tmp_go
+
 do_build() {
   mkdir -p "$OUT_DIR"
   local ext=""

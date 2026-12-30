@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -61,4 +62,20 @@ func TestWebView2LowMemoryArgsAndGUID(t *testing.T) {
 		t.Fatalf("expected deduplicated SPKI pin arg, got %v", spkiArgs)
 	}
 	TrimOwnMemory()
+}
+
+// TestWebView2ContextMenuDisabledGuardrail locks the native WebView2 right-click
+// menu prohibition into source so regressions are caught by go test.
+func TestWebView2ContextMenuDisabledGuardrail(t *testing.T) {
+	src, err := os.ReadFile("webview2_mem_windows.go")
+	if err != nil {
+		t.Fatalf("read webview2_mem_windows.go: %v", err)
+	}
+	code := string(src)
+	if !strings.Contains(code, "PutAreDefaultContextMenusEnabled(false)") {
+		t.Fatal("WebView2 default context menus must be disabled via PutAreDefaultContextMenusEnabled(false)")
+	}
+	if strings.Contains(code, "PutAreDefaultContextMenusEnabled(true)") {
+		t.Fatal("WebView2 default context menus must never be re-enabled")
+	}
 }

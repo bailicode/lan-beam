@@ -56,18 +56,29 @@ type breadcrumb struct {
 
 func (s *Server) inboxAbsDir() (string, error) {
 	if s.opts.InboxDir == "" {
-		return s.opts.RootDir, nil
+		return s.opts.StorageRoot, nil
 	}
-	abs, _, err := SafeResolve(s.opts.RootDir, s.opts.InboxDir)
+	abs, _, err := SafeResolve(s.opts.StorageRoot, s.opts.InboxDir)
 	return abs, err
 }
 
 func (s *Server) relToRoot(absPath string) string {
-	rel, err := filepath.Rel(s.opts.RootDir, absPath)
+	rel, err := filepath.Rel(s.opts.StorageRoot, absPath)
 	if err != nil || rel == "." {
 		return ""
 	}
 	return filepath.ToSlash(rel)
+}
+
+// resolveFileRef resolves a client-supplied relative path against the private
+// storage root for live-stream attachments, and against the shared root for
+// directory browsing. Both roots coincide unless StorageRoot is configured.
+func (s *Server) resolveFileRef(rel string) (string, string, error) {
+	key := normalizeStreamFolderKey(rel)
+	if s.isStreamAccessiblePath(key) || s.isActiveStreamFolderChild(key) {
+		return SafeResolve(s.opts.StorageRoot, rel)
+	}
+	return SafeResolve(s.opts.RootDir, rel)
 }
 
 func buildBreadcrumbs(cleanRel, lang string) []breadcrumb {
@@ -201,6 +212,118 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleStreamListFiles lists a live-stream folder attachment from the private
+// storage root. It is intentionally independent of directory sharing / dir-pause,
+// and only allows paths covered by a chat attachment or an active stream upload.
+func (s *Server) handleStreamListFiles(w http.ResponseWriter, r *http.Request) {
+	reqPath := r.URL.Query().Get("path")
+	root := strings.TrimSpace(r.URL.Query().Get("root"))
+	if root == "" {
+		root = reqPath
+	}
+	rootAbs, rootClean, err := SafeResolve(s.opts.StorageRoot, root)
+	if err != nil || rootClean == "" || (!s.isStreamAccessiblePath(rootClean) && !s.isActiveStreamFolderChild(rootClean)) {
+		writeJSONErrorCode(w, http.StatusForbidden, "STREAM_PATH_FORBIDDEN", "stream folder not accessible")
+		return
+	}
+	if rootInfo, statErr := os.Stat(rootAbs); statErr != nil || !rootInfo.IsDir() {
+		writeJSONError(w, http.StatusNotFound, "folder not found")
+		return
+	}
+	absDir, cleanRel, err := SafeResolve(s.opts.StorageRoot, reqPath)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if cleanRel != rootClean && !strings.HasPrefix(cleanRel, rootClean+"/") {
+		writeJSONErrorCode(w, http.StatusForbidden, "STREAM_PATH_FORBIDDEN", "path outside browsed folder")
+		return
+	}
+	info, err := os.Stat(absDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSONError(w, http.StatusNotFound, "directory not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !info.IsDir() {
+		writeJSONError(w, http.StatusBadRequest, "path is not a directory")
+		return
+	}
+	dirEntries, err := os.ReadDir(absDir)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	entries := make([]fileEntry, 0, len(dirEntries))
+	totalFiles, totalDirs := 0, 0
+	for _, de := range dirEntries {
+		name := de.Name()
+		if isInternalUploadTempName(name) {
+			continue
+		}
+		fi, err := de.Info()
+		if err != nil {
+			continue
+		}
+		isDir := fi.IsDir()
+		relPath := name
+		if cleanRel != "" {
+			relPath = cleanRel + "/" + name
+		}
+		mimeType := ""
+		if !isDir {
+			mimeType = GuessMimeType(name)
+			totalFiles++
+		} else {
+			totalDirs++
+		}
+		entries = append(entries, fileEntry{
+			Name:     name,
+			RelPath:  relPath,
+			Size:     fi.Size(),
+			ModTime:  fi.ModTime(),
+			IsDir:    isDir,
+			MimeType: mimeType,
+			Kind:     ClassifyFile(name, mimeType, isDir),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":        cleanRel,
+		"breadcrumbs": buildStreamBreadcrumbs(rootClean, cleanRel),
+		"entries":     entries,
+		"totalFiles":  totalFiles,
+		"totalDirs":   totalDirs,
+	})
+}
+
+func buildStreamBreadcrumbs(rootClean, cleanRel string) []breadcrumb {
+	crumbs := []breadcrumb{{Name: path.Base(rootClean), Path: rootClean}}
+	if cleanRel == rootClean {
+		return crumbs
+	}
+	suffix := strings.TrimPrefix(cleanRel, rootClean+"/")
+	acc := rootClean
+	for _, seg := range strings.Split(suffix, "/") {
+		if seg == "" {
+			continue
+		}
+		acc += "/" + seg
+		crumbs = append(crumbs, breadcrumb{Name: seg, Path: acc})
+	}
+	return crumbs
+}
+
 func streamToFileDetectMime(r io.Reader, dst *os.File) (written int64, mimeType string, err error) {
 	bp := streamBufPool.Get().(*[]byte)
 	defer streamBufPool.Put(bp)
@@ -254,9 +377,9 @@ func (s *Server) resolveUploadBase(target, dir string) (string, string, error) {
 		return SafeResolve(s.opts.RootDir, dir)
 	}
 	if s.opts.InboxDir == "" {
-		return s.opts.RootDir, "", nil
+		return s.opts.StorageRoot, "", nil
 	}
-	return SafeResolve(s.opts.RootDir, s.opts.InboxDir)
+	return SafeResolve(s.opts.StorageRoot, s.opts.InboxDir)
 }
 
 func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +439,7 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 				if sVal == "dir" || sVal == "stream" {
 					if (dirBlocked || s.isDirBlockedForRequest(r)) && sVal != "stream" {
 						for _, att := range attachments {
-							if abs, _, rErr := SafeResolve(s.opts.RootDir, att.RelPath); rErr == nil {
+							if abs, _, rErr := SafeResolve(s.opts.StorageRoot, att.RelPath); rErr == nil {
 								_ = os.Remove(abs)
 							}
 						}
@@ -363,7 +486,7 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 				targetName = path.Base(cleanSub)
 				if subDir != "." && subDir != "" {
 					targetDir = filepath.Join(baseAbs, filepath.FromSlash(subDir))
-					if !isWithinRoot(s.opts.RootDir, targetDir) {
+					if !isWithinRoot(s.opts.StorageRoot, targetDir) && !isWithinRoot(s.opts.RootDir, targetDir) {
 						_ = part.Close()
 						writeJSONError(w, http.StatusBadRequest, "upload path escapes root")
 						return
@@ -420,6 +543,7 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 			Type:        msgType,
 			Sender:      sender,
 			SenderIP:    clientIP(r),
+			ClientID:    s.senderClientID(r),
 			Text:        text,
 			Attachments: attachments,
 		})
@@ -438,6 +562,7 @@ func (s *Server) handleUploadMultipart(w http.ResponseWriter, r *http.Request) {
 		"message":     createdMsg,
 		"attachments": attachments,
 	})
+	s.notifyInboxUpload()
 }
 
 func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
@@ -490,7 +615,7 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 
 	if exact {
 		var cleanRel string
-		absPath, cleanRel, err = SafeResolve(s.opts.RootDir, rawName)
+		absPath, cleanRel, err = s.resolveFileRef(rawName)
 		if err != nil || cleanRel == "" {
 			writeJSONError(w, http.StatusBadRequest, "invalid exact upload path")
 			return
@@ -528,7 +653,7 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 				targetName = path.Base(cleanSub)
 				if subDir != "." && subDir != "" {
 					targetDir = filepath.Join(baseAbs, filepath.FromSlash(subDir))
-					if !isWithinRoot(s.opts.RootDir, targetDir) {
+					if !isWithinRoot(s.opts.StorageRoot, targetDir) && !isWithinRoot(s.opts.RootDir, targetDir) {
 						writeJSONError(w, http.StatusBadRequest, "upload path escapes root")
 						return
 					}
@@ -573,6 +698,7 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 			Type:        "file",
 			Sender:      sender,
 			SenderIP:    clientIP(r),
+			ClientID:    s.senderClientID(r),
 			Attachments: []Attachment{att},
 		})
 		if err != nil {
@@ -588,6 +714,7 @@ func (s *Server) handleUploadRaw(w http.ResponseWriter, r *http.Request) {
 		"attachment": att,
 		"message":    createdMsg,
 	})
+	s.notifyInboxUpload()
 }
 
 func (s *Server) handleFolderInit(w http.ResponseWriter, r *http.Request) {
@@ -649,7 +776,7 @@ func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 	if req.Target == "" {
 		req.Target = "stream"
 	}
-	absDir, cleanRel, err := SafeResolve(s.opts.RootDir, req.RootRelPath)
+	absDir, cleanRel, err := s.resolveFileRef(req.RootRelPath)
 	if err != nil || cleanRel == "" {
 		writeJSONError(w, http.StatusBadRequest, "invalid folder path")
 		return
@@ -698,6 +825,7 @@ func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 			Type:        "folder",
 			Sender:      sender,
 			SenderIP:    clientIP(r),
+			ClientID:    s.senderClientID(r),
 			Text:        req.Text,
 			Attachments: []Attachment{att},
 		})
@@ -715,10 +843,11 @@ func (s *Server) handleFolderComplete(w http.ResponseWriter, r *http.Request) {
 		"attachment": att,
 		"message":    createdMsg,
 	})
+	s.notifyInboxUpload()
 }
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
-	absPath, cleanRel, err := SafeResolve(s.opts.RootDir, r.URL.Query().Get("path"))
+	absPath, cleanRel, err := s.resolveFileRef(r.URL.Query().Get("path"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -783,7 +912,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
-	absPath, cleanRel, err := SafeResolve(s.opts.RootDir, r.URL.Query().Get("path"))
+	absPath, cleanRel, err := s.resolveFileRef(r.URL.Query().Get("path"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -873,7 +1002,7 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 	items := make([]targetItem, 0, len(relPaths))
 	dirBlocked := s.isDirBlockedForRequest(r)
 	for _, rp := range relPaths {
-		abs, cleanRel, err := SafeResolve(s.opts.RootDir, rp)
+		abs, cleanRel, err := s.resolveFileRef(rp)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -1015,7 +1144,7 @@ func (s *Server) streamZipPaths(w http.ResponseWriter, r *http.Request, relPaths
 			// Guard against symlinks pointing outside shared root
 			if d.Type()&os.ModeSymlink != 0 {
 				evalP, evalErr := filepath.EvalSymlinks(p)
-				if evalErr != nil || !isWithinRoot(s.opts.RootDir, evalP) {
+				if evalErr != nil || (!isWithinRoot(s.opts.RootDir, evalP) && !isWithinRoot(s.opts.StorageRoot, evalP)) {
 					return nil
 				}
 			}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // QRCode holds a square ISO/IEC 18004 QR Code symbol matrix.
@@ -25,18 +26,19 @@ type versionSpec struct {
 	align         []int
 }
 
-// ECC Level L specifications for Versions 1 through 10.
-var qrVersionsL = []versionSpec{
-	{1, 21, 19, 7, 1, 19, 0, 0, nil},
-	{2, 25, 34, 10, 1, 34, 0, 0, []int{6, 18}},
-	{3, 29, 55, 15, 1, 55, 0, 0, []int{6, 22}},
-	{4, 33, 80, 20, 1, 80, 0, 0, []int{6, 26}},
-	{5, 37, 108, 26, 1, 108, 0, 0, []int{6, 30}},
-	{6, 41, 136, 18, 2, 68, 0, 0, []int{6, 34}},
-	{7, 45, 156, 20, 2, 78, 0, 0, []int{6, 22, 38}},
-	{8, 49, 194, 24, 2, 97, 0, 0, []int{6, 24, 42}},
-	{9, 53, 232, 30, 2, 116, 0, 0, []int{6, 26, 46}},
-	{10, 57, 274, 18, 2, 68, 2, 69, []int{6, 28, 50}},
+// ECC Level H (30% recovery) specifications for Versions 1 through 10.
+// High error correction keeps the center logo scannable while staying pure Go.
+var qrVersionsH = []versionSpec{
+	{1, 21, 9, 17, 1, 9, 0, 0, nil},
+	{2, 25, 16, 28, 1, 16, 0, 0, []int{6, 18}},
+	{3, 29, 26, 22, 2, 13, 0, 0, []int{6, 22}},
+	{4, 33, 36, 16, 4, 9, 0, 0, []int{6, 26}},
+	{5, 37, 46, 22, 2, 11, 2, 12, []int{6, 30}},
+	{6, 41, 60, 28, 4, 15, 0, 0, []int{6, 34}},
+	{7, 45, 66, 26, 4, 13, 1, 14, []int{6, 22, 38}},
+	{8, 49, 86, 26, 4, 14, 2, 15, []int{6, 24, 42}},
+	{9, 53, 100, 24, 4, 12, 4, 13, []int{6, 26, 46}},
+	{10, 57, 122, 28, 6, 15, 2, 16, []int{6, 28, 50}},
 }
 
 // GF(256) exp and log tables with primitive polynomial 0x11d.
@@ -117,7 +119,7 @@ func (bw *bitWriter) bytes() []byte {
 }
 
 func selectVersion(dataLen int) (versionSpec, int, error) {
-	for _, spec := range qrVersionsL {
+	for _, spec := range qrVersionsH {
 		countBits := 8
 		if spec.version >= 10 {
 			countBits = 16
@@ -126,10 +128,10 @@ func selectVersion(dataLen int) (versionSpec, int, error) {
 			return spec, countBits, nil
 		}
 	}
-	return versionSpec{}, 0, fmt.Errorf("qr payload too large (%d bytes; max 271)", dataLen)
+	return versionSpec{}, 0, fmt.Errorf("qr payload too large (%d bytes; max 119)", dataLen)
 }
 
-// EncodeQR encodes text into an ISO/IEC 18004 Byte-mode QR code (ECC Level L, Versions 1-10).
+// EncodeQR encodes text into an ISO/IEC 18004 Byte-mode QR code (ECC Level H, Versions 1-10).
 func EncodeQR(text string) (*QRCode, error) {
 	payload := []byte(text)
 	spec, countBits, err := selectVersion(len(payload))
@@ -417,8 +419,8 @@ func computeVersionInfoBits(version int) int {
 
 func writeFormatInfo(modules [][]bool, mask int) {
 	size := len(modules)
-	// ECC Level L = 0b01
-	bits := computeFormatInfoBits(0b01, mask)
+	// ECC Level H = 0b10
+	bits := computeFormatInfoBits(0b10, mask)
 	bitAt := func(i int) bool { return (bits>>uint(i))&1 == 1 }
 
 	// Copy 1: around top-left finder
@@ -581,7 +583,54 @@ func (q *QRCode) RenderTerminal(useANSI bool) string {
 	return b.String()
 }
 
-// RenderSVG renders the QR code as a crisp inline SVG with a 4-module quiet zone.
+// qrLogoModules returns the odd module width of the centered logo knockout
+// (~20% of the QR symbol), always well within the 30% Level H recovery budget.
+func qrLogoModules(size int) int {
+	n := (size*20 + 50) / 100
+	if n%2 == 0 {
+		n++
+	}
+	if n < 5 {
+		n = 5
+	}
+	if n > 11 {
+		n = 11
+	}
+	return n
+}
+
+var (
+	qrLogoOnce  sync.Once
+	qrLogoInner string
+)
+
+// qrLogoMarkup extracts the inner SVG of the project's L logo (web/logo.svg),
+// namespacing its gradient id so it can be embedded inline without collisions.
+func qrLogoMarkup() string {
+	qrLogoOnce.Do(func() {
+		data, err := webFS.ReadFile("web/logo.svg")
+		if err != nil {
+			return
+		}
+		s := string(data)
+		open := strings.IndexByte(s, '>')
+		closeIdx := strings.LastIndex(s, "</svg>")
+		if open < 0 || closeIdx <= open {
+			return
+		}
+		inner := s[open+1 : closeIdx]
+		if titleStart := strings.Index(inner, "<title>"); titleStart >= 0 {
+			if titleEnd := strings.Index(inner, "</title>"); titleEnd > titleStart {
+				inner = inner[:titleStart] + inner[titleEnd+len("</title>"):]
+			}
+		}
+		qrLogoInner = strings.ReplaceAll(inner, "bl-bg-c-29", "lb-qr-logo-bg")
+	})
+	return qrLogoInner
+}
+
+// RenderSVG renders the QR code as a crisp inline SVG with a 4-module quiet zone
+// and the centered LanBeam L logo on a white knockout (ECC Level H keeps it scannable).
 func (q *QRCode) RenderSVG() string {
 	const quiet = 4
 	total := q.Size + quiet*2
@@ -610,6 +659,34 @@ func (q *QRCode) RenderSVG() string {
 			}
 		}
 	}
-	b.WriteString(`"/></svg>`)
+	b.WriteString(`"/>`)
+	if logo := qrLogoMarkup(); logo != "" {
+		m := qrLogoModules(q.Size)
+		start := quiet + (q.Size-m)/2
+		b.WriteString(`<rect x="`)
+		b.Write(strconv.AppendInt(num[:0], int64(start), 10))
+		b.WriteString(`" y="`)
+		b.Write(strconv.AppendInt(num[:0], int64(start), 10))
+		b.WriteString(`" width="`)
+		b.Write(strconv.AppendInt(num[:0], int64(m), 10))
+		b.WriteString(`" height="`)
+		b.Write(strconv.AppendInt(num[:0], int64(m), 10))
+		b.WriteString(`" fill="#ffffff"/>`)
+		// Nested SVG embeds the exact project logo with a 0.5-module white halo.
+		pos := float64(start) + 0.5
+		side := float64(m) - 1
+		b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" x="`)
+		b.Write(strconv.AppendFloat(num[:0], pos, 'f', 1, 64))
+		b.WriteString(`" y="`)
+		b.Write(strconv.AppendFloat(num[:0], pos, 'f', 1, 64))
+		b.WriteString(`" width="`)
+		b.Write(strconv.AppendFloat(num[:0], side, 'f', 1, 64))
+		b.WriteString(`" height="`)
+		b.Write(strconv.AppendFloat(num[:0], side, 'f', 1, 64))
+		b.WriteString(`">`)
+		b.WriteString(logo)
+		b.WriteString(`</svg>`)
+	}
+	b.WriteString(`</svg>`)
 	return b.String()
 }

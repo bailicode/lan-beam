@@ -867,9 +867,13 @@ func (a *winDesktopApp) showTrayMenu() {
 	addItem(menuOpenBrowser, labels.OpenBrowser, 0)
 	addItem(0, "", mfSeparator)
 	addItem(menuPickFolder, labels.PickFolder, 0)
-	addItem(menuOpenFolder, labels.OpenFolder, 0)
+	if !st.NoDirShare {
+		addItem(menuOpenFolder, labels.OpenFolder, 0)
+	}
 	addItem(menuCopyURL, labels.CopyURL, 0)
-	addItem(menuToggleDirPause, labels.ToggleDirPause, 0)
+	if !st.NoDirShare {
+		addItem(menuToggleDirPause, labels.ToggleDirPause, 0)
+	}
 	addItem(menuTogglePause, labels.TogglePause, 0)
 	idleFlags := uintptr(0)
 	if st.TrayIdleAutoPause {
@@ -908,7 +912,8 @@ func (a *winDesktopApp) showTrayMenu() {
 			if err != nil || picked == "" {
 				return
 			}
-			_, _, _ = a.mgr.UpdateConfig(share.HostConfigPatch{RootDir: &picked})
+			off, unset := false, false
+			_, _, _ = a.mgr.UpdateConfig(share.HostConfigPatch{RootDir: &picked, NoDirShare: &off, DirPaused: &unset})
 			if a.trayHwnd != 0 {
 				procPostMessageW.Call(a.trayHwnd, wmAppReload, 0, 0)
 			}

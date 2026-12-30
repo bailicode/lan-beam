@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -102,6 +103,13 @@ func TestEmbeddedWebI18nGuardrails(t *testing.T) {
 		`data-i18n="p2p.title"`,
 		`data-i18n="settings.https"`,
 		`data-i18n="settings.autoUpdate"`,
+		`id="hs-inbox-cleanup"`,
+		`id="hs-inbox-max-mb"`,
+		`id="hs-inbox-retain-days"`,
+		`id="hs-inbox-cleanup-run"`,
+		`id="hs-inbox-cleanup-open"`,
+		`data-i18n="settings.inboxCleanup"`,
+		`data-i18n="settings.inboxCleanupOpen"`,
 		`data-i18n="hostQr.httpsEnabled"`,
 		`data-i18n="qr.httpsEnabled"`,
 	} {
@@ -522,5 +530,548 @@ assert.strictEqual(set.has('Custom maintenance notice'), false, 'custom pause me
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Node DEFAULT_HOST_PAUSED_MESSAGES check failed: %v\noutput: %s", err, string(out))
+	}
+}
+
+// TestCountdownToastFloatingGuardrails prevents regressions where the shared
+// countdown UI is placed back into the pane flex flow (shifting the message list),
+// its countdown drifts outside the agreed 1.5–2.5s window, or desktop folder
+// picking falls back to Chromium's native webkitdirectory upload prompt.
+func TestCountdownToastFloatingGuardrails(t *testing.T) {
+	indexBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	indexHTML := string(indexBytes)
+
+	paneStart := strings.Index(indexHTML, `<section id="pane-stream"`)
+	if paneStart < 0 {
+		t.Fatal("index.html missing #pane-stream")
+	}
+	toastStart := strings.Index(indexHTML, `<div id="toast-container"`)
+	if toastStart < 0 {
+		t.Fatal("index.html missing #toast-container")
+	}
+	for _, obsolete := range []string{`id="clear-stream-bar"`, `id="clear-stream-toast"`} {
+		if strings.Contains(indexHTML, obsolete) {
+			t.Errorf("remove obsolete in-flow %s from index.html", obsolete)
+		}
+	}
+	if strings.Contains(indexHTML[paneStart:toastStart], `id="countdown-toast"`) {
+		t.Error("#countdown-toast must not live inside #pane-stream flex flow")
+	}
+	if idx := strings.Index(indexHTML, `id="countdown-toast"`); idx < toastStart {
+		t.Errorf("#countdown-toast at offset %d must live inside fixed #toast-container (offset %d)", idx, toastStart)
+	}
+	for _, id := range []string{`id="countdown-toast"`, `id="countdown-cancel-btn"`, `id="countdown-track"`, `id="countdown-fill"`} {
+		if !strings.Contains(indexHTML[toastStart:], id) {
+			t.Errorf("index.html #toast-container missing %s", id)
+		}
+	}
+
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	containerRe := regexp.MustCompile(`(?s)\.toast-container\s*\{([^}]*)\}`)
+	cm := containerRe.FindStringSubmatch(css)
+	if cm == nil || !strings.Contains(cm[1], "position: fixed") {
+		t.Error("style.css .toast-container must remain position: fixed so the countdown toast never occupies workspace layout")
+	}
+	toastRe := regexp.MustCompile(`(?s)\.countdown-toast\s*\{([^}]*)\}`)
+	tm := toastRe.FindStringSubmatch(css)
+	if tm == nil || !strings.Contains(tm[1], "pointer-events: auto") {
+		t.Error("style.css .countdown-toast must re-enable pointer-events: auto for the cancel button")
+	}
+	if tm != nil && strings.Contains(tm[1], "flex-shrink") {
+		t.Error("style.css .countdown-toast must not use in-flow flex sizing")
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	appJS := string(appBytes)
+	msRe := regexp.MustCompile(`const COUNTDOWN_TOAST_MS\s*=\s*(\d+);`)
+	msm := msRe.FindStringSubmatch(appJS)
+	if msm == nil {
+		t.Fatal("app.js missing COUNTDOWN_TOAST_MS")
+	}
+	ms, err := strconv.Atoi(msm[1])
+	if err != nil {
+		t.Fatalf("invalid COUNTDOWN_TOAST_MS %q: %v", msm[1], err)
+	}
+	if ms < 1500 || ms > 2500 {
+		t.Errorf("COUNTDOWN_TOAST_MS = %dms, want reasonable 1500–2500ms window", ms)
+	}
+	for _, needle := range []string{
+		`cancelAnimationFrame(state.countdownRaf)`,
+		`function cancelCountdownToast()`,
+		`if (state.countdownPhase === 'countdown') {`,
+		`$('countdown-cancel-btn').addEventListener('click', cancelCountdownToast);`,
+		`if (state.hostStatus && state.hostStatus.canPickFolder) {`,
+		`apiFetch('/api/host/pick-folder'`,
+		`body: JSON.stringify({ apply: false }),`,
+		`apiFetch('/api/host/upload-folder'`,
+		`$('btn-pick-folder').addEventListener('click', () => pickFolderForUpload('stream', $('btn-pick-folder')));`,
+		`$('btn-dir-upload-folder').addEventListener('click', () => pickFolderForUpload('dir', $('btn-dir-upload-folder')));`,
+	} {
+		if !strings.Contains(appJS, needle) {
+			t.Errorf("app.js missing countdown/folder-upload guardrail %q", needle)
+		}
+	}
+}
+
+func TestEmbeddedWebUIInboxCleanupGuardrails(t *testing.T) {
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	appJS := string(appBytes)
+	for _, needle := range []string{
+		`inboxCleanupEnabled,`,
+		`inboxMaxMB:`,
+		`inboxRetainDays:`,
+		`apiFetch('/api/host/inbox-cleanup')`,
+		`apiFetch('/api/host/inbox-cleanup/run', {`,
+		`body: JSON.stringify({ force: true }),`,
+		`startCountdownToast({`,
+		`triggerBtn: $('hs-inbox-cleanup-run'),`,
+		`settings.inboxCleanupClearCountdown`,
+		`settings.inboxCleanupClearing`,
+		`toast.inboxCleanupClearDone`,
+		`toast.inboxCleanupDeferred`,
+		`apiFetch('/api/host/open-inbox', { method: 'POST' })`,
+		`toast.invalidInboxCleanup`,
+		`hs-inbox-cleanup-run`,
+		`hs-inbox-cleanup-open`,
+	} {
+		if !strings.Contains(appJS, needle) {
+			t.Errorf("app.js missing inbox cleanup guardrail %q", needle)
+		}
+	}
+	fnRe := regexp.MustCompile(`(?s)function setInboxCleanupInputsEnabled\(enabled\)\s*\{([^}]*)\}`)
+	fm := fnRe.FindStringSubmatch(appJS)
+	if fm == nil || !strings.Contains(fm[1], "'hs-inbox-max-mb', 'hs-inbox-retain-days'") || strings.Contains(fm[1], "hs-inbox-cleanup-run") {
+		t.Error("hs-inbox-cleanup-run must stay enabled even when auto-clean policy is off")
+	}
+}
+
+func TestEmbeddedWebUIInboxCleanupLayoutGuardrails(t *testing.T) {
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	fieldsRe := regexp.MustCompile(`(?s)\.inbox-cleanup-fields\s*\{([^}]*)\}`)
+	fm := fieldsRe.FindStringSubmatch(css)
+	if fm == nil || !strings.Contains(fm[1], "grid-template-columns: repeat(2") {
+		t.Error("style.css .inbox-cleanup-fields must keep two equal columns")
+	}
+	if !strings.Contains(css, ".inbox-cleanup-fields .field span {\n  white-space: nowrap;") {
+		t.Error("style.css inbox cleanup field labels must stay single-line to align inputs")
+	}
+	actionsRe := regexp.MustCompile(`(?s)\.inbox-cleanup-actions\s*\{([^}]*)\}`)
+	am := actionsRe.FindStringSubmatch(css)
+	if am == nil || !strings.Contains(am[1], "display: flex") || !strings.Contains(am[1], "gap: 6px") {
+		t.Error("style.css .inbox-cleanup-actions must place Open/Clean buttons side by side")
+	}
+}
+
+func TestEmbeddedWebUINetworkGuardModalGuardrails(t *testing.T) {
+	indexBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	indexHTML := string(indexBytes)
+	for _, needle := range []string{
+		`id="network-guard-modal"`,
+		`id="ng-profile"`,
+		`id="ng-reasons"`,
+		`id="ng-signals"`,
+		`id="ng-pin"`,
+		`id="ng-random-btn"`,
+		`id="ng-pin-toggle-btn"`,
+		`id="ng-https"`,
+		`id="ng-harden-btn"`,
+		`id="ng-pin-only-btn"`,
+		`id="ng-https-only-btn"`,
+		`id="ng-dismiss-btn"`,
+		`data-close-modal="network-guard-modal"`,
+	} {
+		if !strings.Contains(indexHTML, needle) {
+			t.Errorf("embedded index.html missing network guard control %q", needle)
+		}
+	}
+	// The guard modal must be hidden by default and live outside the remote-only panes.
+	modalIdx := strings.Index(indexHTML, `id="network-guard-modal"`)
+	if modalIdx < 0 {
+		t.Fatalf("network guard modal not found")
+	}
+	if !strings.Contains(indexHTML[modalIdx:modalIdx+160], `hidden`) {
+		t.Errorf("network guard modal must start hidden")
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	appJS := string(appBytes)
+	for _, needle := range []string{
+		"/api/host/network",
+		"/api/host/network/decision",
+		"randomSixDigitPIN",
+		"maybePromptNetworkGuard",
+		"applyNetworkGuard",
+		"network-guard-modal",
+	} {
+		if !strings.Contains(appJS, needle) {
+			t.Errorf("embedded app.js missing network guard wiring %q", needle)
+		}
+	}
+
+	i18nBytes, err := webFS.ReadFile("web/i18n.js")
+	if err != nil {
+		t.Fatalf("read embedded i18n.js: %v", err)
+	}
+	zhBlock, jaBlock, enBlock, ok := sliceDictBlocks(string(i18nBytes))
+	if !ok {
+		t.Fatalf("failed to locate web/i18n.js dictionary blocks")
+	}
+	for _, key := range extractHTMLI18nKeys(indexHTML) {
+		if !strings.HasPrefix(key, "netGuard.") {
+			continue
+		}
+		needle := "'" + key + "':"
+		if !strings.Contains(zhBlock, needle) || !strings.Contains(jaBlock, needle) || !strings.Contains(enBlock, needle) {
+			t.Errorf("web/i18n.js missing netGuard key %q in one or more languages", key)
+		}
+	}
+}
+
+func TestEmbeddedWebUIHostPinAutoHideAndCopyGuardrails(t *testing.T) {
+	indexBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	indexHTML := string(indexBytes)
+	pinIdx := strings.Index(indexHTML, `id="host-pin-box"`)
+	if pinIdx < 0 {
+		t.Fatal("embedded index.html missing #host-pin-box")
+	}
+	pinEnd := pinIdx + 600
+	if pinEnd > len(indexHTML) {
+		pinEnd = len(indexHTML)
+	}
+	pinBoxHTML := indexHTML[pinIdx:pinEnd]
+	for _, needle := range []string{
+		`id="host-pin-value"`,
+		`id="host-pin-toggle-btn"`,
+		`id="host-pin-copy-btn"`,
+		`data-i18n="common.copy"`,
+		`class="host-pin-actions"`,
+	} {
+		if !strings.Contains(pinBoxHTML, needle) {
+			t.Errorf("embedded index.html host pin box missing %q", needle)
+		}
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	appJS := string(appBytes)
+	for _, needle := range []string{
+		`const HOST_PIN_REVEAL_MS = 10000;`,
+		`hostPinHideTimer: null,`,
+		`function clearHostPinTimer()`,
+		`function hideHostPin()`,
+		`function revealHostPinTemporarily()`,
+		`}, HOST_PIN_REVEAL_MS);`,
+		`if (st.pin !== state.hostPinValue) {`,
+		`if (isHost && state.hostQrCollapsed) hideHostPin();`,
+		`$('host-pin-toggle-btn').addEventListener('click', () => {`,
+		`if (state.hostPinVisible) hideHostPin();`,
+		`else revealHostPinTemporarily();`,
+		`$('host-pin-copy-btn').addEventListener('click', async () => {`,
+		`if (!await copyText(pin)) return;`,
+	} {
+		if !strings.Contains(appJS, needle) {
+			t.Errorf("embedded app.js missing host pin auto-hide/copy guardrail %q", needle)
+		}
+	}
+	if strings.Contains(appJS, `state.hostPinVisible = !state.hostPinVisible;`) {
+		t.Error("embedded app.js must not toggle host PIN visibility without the 10s auto-hide timer")
+	}
+
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	boxRe := regexp.MustCompile(`(?s)\.host-pin-box\s*\{([^}]*)\}`)
+	bm := boxRe.FindStringSubmatch(css)
+	if bm == nil || !strings.Contains(bm[1], "flex-wrap: nowrap;") {
+		t.Error("style.css .host-pin-box must keep label, PIN and actions on one line")
+	}
+	if !strings.Contains(css, ".host-pin-actions {") {
+		t.Error("style.css must group host PIN toggle and copy buttons in .host-pin-actions")
+	}
+
+	i18nBytes, err := webFS.ReadFile("web/i18n.js")
+	if err != nil {
+		t.Fatalf("read embedded i18n.js: %v", err)
+	}
+	zhBlock, jaBlock, enBlock, ok := sliceDictBlocks(string(i18nBytes))
+	if !ok {
+		t.Fatalf("failed to locate web/i18n.js dictionary blocks")
+	}
+	for _, block := range []struct {
+		lang string
+		body string
+	}{{"zh-CN", zhBlock}, {"ja", jaBlock}, {"en", enBlock}} {
+		if !strings.Contains(block.body, `'common.copied':`) {
+			t.Errorf("web/i18n.js missing common.copied in %s", block.lang)
+		}
+	}
+}
+
+func TestEmbeddedWebImageCopyAndIconDownloadGuardrails(t *testing.T) {
+	htmlBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(htmlBytes)
+	modalStart := strings.Index(html, `id="preview-modal"`)
+	modalBody := strings.Index(html, `id="preview-body"`)
+	if modalStart < 0 || modalBody <= modalStart {
+		t.Fatal("embedded index.html missing preview modal header")
+	}
+	header := html[modalStart:modalBody]
+	for _, needle := range []string{
+		`id="preview-copy-image-btn"`,
+		`data-i18n-title="common.copyImage"`,
+		`data-thesvg-icon="copy"`,
+		`id="preview-download-btn"`,
+		`data-i18n-title="common.downloadTitle"`,
+		`data-thesvg-icon="download"`,
+	} {
+		if !strings.Contains(header, needle) {
+			t.Errorf("preview modal header missing %q", needle)
+		}
+	}
+	if strings.Contains(header, `id="preview-download-btn" class="btn`) {
+		t.Error("preview download must stay an icon button, not a text button")
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	app := string(appBytes)
+	for _, needle := range []string{
+		`async function copyImage(att) {`,
+		`new ClipboardItem({ 'image/png': blob })`,
+		`navigator.clipboard.write`,
+		`t('toast.copiedImageLink')`,
+		`$('preview-copy-image-btn').classList.toggle('hidden', att.kind !== 'image');`,
+		`$('preview-copy-image-btn').addEventListener('click', () => {`,
+		`className: 'icon-btn att-icon-btn'`,
+		`createIcon('copy', 15)`,
+		`createIcon('download', 15)`,
+	} {
+		if !strings.Contains(app, needle) {
+			t.Errorf("embedded app.js missing image copy / icon download guardrail %q", needle)
+		}
+	}
+
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, needle := range []string{`.att-image-actions {`, `.att-icon-actions {`, `a.icon-btn { text-decoration: none; }`, `.preview-icon-btn`} {
+		if !strings.Contains(css, needle) {
+			t.Errorf("embedded style.css missing icon action style %q", needle)
+		}
+	}
+
+	i18nBytes, err := webFS.ReadFile("web/i18n.js")
+	if err != nil {
+		t.Fatalf("read embedded i18n.js: %v", err)
+	}
+	zhBlock, jaBlock, enBlock, ok := sliceDictBlocks(string(i18nBytes))
+	if !ok {
+		t.Fatal("failed to locate web/i18n.js dictionary blocks")
+	}
+	for _, block := range []struct {
+		lang string
+		body string
+	}{{"zh-CN", zhBlock}, {"ja", jaBlock}, {"en", enBlock}} {
+		for _, key := range []string{"common.copyImage", "common.downloadTitle", "toast.copiedImage", "toast.copiedImageLink"} {
+			if !strings.Contains(block.body, "'"+key+"':") {
+				t.Errorf("web/i18n.js missing %s in %s", key, block.lang)
+			}
+		}
+	}
+
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping Node-backed image copy checks")
+	}
+	fnStart := strings.Index(app, "async function copyImage(att) {")
+	fnEnd := strings.Index(app, "\n  function isHostPausedError")
+	if fnStart < 0 || fnEnd <= fnStart {
+		t.Fatal("embedded app.js copyImage function not found")
+	}
+	harness := `const assert = require('assert');
+const src = ` + strconv.Quote(app[fnStart:fnEnd]) + `;
+function makeEnv(opts) {
+  const copied = { texts: [], blobs: [], toasts: [] };
+  const t = (k) => k;
+  const toast = (msg, type) => copied.toasts.push([msg, type]);
+  const copyText = async (text, okMsg) => { copied.texts.push(text); copied.toasts.push([okMsg, 'success']); return true; };
+  const downloadURL = (rel, inline) => '/api/download?path=' + encodeURIComponent(rel) + (inline ? '&inline=1' : '');
+  const BlobStub = function(type) { this.type = type; };
+  const fetch = async () => ({ ok: true, status: 200, blob: async () => new BlobStub(opts.blobType || 'image/png') });
+  const ClipboardItem = function(items) { this.items = items; };
+  const navigator = { clipboard: { write: async (items) => {
+    if (opts.writeThrows) throw new Error('denied');
+    copied.blobs.push(items[0].items['image/png']);
+  } } };
+  const window = { isSecureContext: opts.secure !== false, location: { href: 'http://127.0.0.1:7010/' } };
+  const document = { createElement: () => ({ getContext: () => ({ drawImage() {} }), toBlob: (cb) => cb(new BlobStub('image/png')) }) };
+  function URLStub(u, base) { return { href: new URL(u, base).href }; }
+  URLStub.createObjectURL = () => 'blob:stub';
+  URLStub.revokeObjectURL = () => {};
+  const ImageStub = function() {
+    Object.defineProperty(this, 'naturalWidth', { value: 10 });
+    Object.defineProperty(this, 'naturalHeight', { value: 10 });
+    setTimeout(() => this.onload(), 0);
+  };
+  const copyImage = new Function(
+    't', 'toast', 'copyText', 'downloadURL', 'window', 'navigator', 'ClipboardItem', 'fetch', 'URL', 'Image', 'document',
+    src + '; return copyImage;'
+  )(t, toast, copyText, downloadURL, window, navigator, ClipboardItem, fetch, URLStub, ImageStub, document);
+  return { copyImage, copied };
+}
+(async () => {
+  const att = { relPath: 'chat/a.png', name: 'a.png' };
+  const link = 'http://127.0.0.1:7010/api/download?path=chat%2Fa.png&inline=1';
+  let env = makeEnv({ secure: true, blobType: 'image/png' });
+  await env.copyImage(att);
+  assert.strictEqual(env.copied.blobs.length, 1, 'PNG must be written to clipboard');
+  assert.strictEqual(env.copied.blobs[0].type, 'image/png');
+  assert.deepStrictEqual(env.copied.toasts, [['toast.copiedImage', 'success']]);
+
+  env = makeEnv({ secure: true, blobType: 'image/jpeg' });
+  await env.copyImage(att);
+  assert.strictEqual(env.copied.blobs.length, 1, 'JPEG must be normalized to PNG');
+  assert.strictEqual(env.copied.blobs[0].type, 'image/png');
+
+  env = makeEnv({ secure: false });
+  await env.copyImage(att);
+  assert.strictEqual(env.copied.blobs.length, 0, 'non-secure context must not call clipboard image API');
+  assert.strictEqual(env.copied.texts[0], link);
+  assert.deepStrictEqual(env.copied.toasts, [['toast.copiedImageLink', 'success']]);
+
+  env = makeEnv({ secure: true, writeThrows: true });
+  await env.copyImage(att);
+  assert.strictEqual(env.copied.texts[0], link, 'clipboard denial must fall back to image link');
+  assert.deepStrictEqual(env.copied.toasts, [['toast.copiedImageLink', 'success']]);
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+	cmd := exec.Command(nodePath, "-e", harness)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Node-backed copyImage behavior check failed: %v\n%s", err, out)
+	}
+}
+
+// TestEmbeddedWebUISettingsRelayoutGuardrails prevents regressions to the
+// compact, low-typing service settings layout: flat language tiles, random PIN
+// by default with optional manual entry, short numeric/path inputs, two-tier
+// disclosure, and a pinned footer.
+func TestEmbeddedWebUISettingsRelayoutGuardrails(t *testing.T) {
+	indexBytes, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read embedded index.html: %v", err)
+	}
+	html := string(indexBytes)
+	modalStart := strings.Index(html, `id="host-settings-modal"`)
+	modalEnd := strings.Index(html, `id="network-guard-modal"`)
+	if modalStart < 0 || modalEnd <= modalStart {
+		t.Fatal("embedded index.html missing host settings modal boundaries")
+	}
+	modal := html[modalStart:modalEnd]
+
+	for _, needle := range []string{
+		`id="cfg-language"`,
+		`name="cfg-language"`,
+		`id="hs-pin-preview"`,
+		`id="hs-pin-random-btn"`,
+		`id="hs-pin-manual-btn"`,
+		`id="hs-pin-random-back-btn"`,
+		`id="hs-pin-enable-btn"`,
+		`id="hs-pin" type="password"`,
+		`id="hs-pin-toggle-btn"`,
+		`id="hs-more-details"`,
+		`id="hs-port-default"`,
+		`class="hs-num-input"`,
+		`class="hs-path-input"`,
+		`class="switch-row"`,
+		`host-settings-footer`,
+		`form="host-settings-form"`,
+	} {
+		if !strings.Contains(modal, needle) {
+			t.Errorf("host settings modal missing compact-layout control %q", needle)
+		}
+	}
+	if strings.Contains(modal, `<select id="cfg-language"`) {
+		t.Error("language selector must stay flat tiles, not a dropdown")
+	}
+	if strings.Contains(modal, `<select`) {
+		t.Error("host settings modal must not reintroduce any dropdown")
+	}
+	if strings.Contains(modal, `id="hs-port" type="number" required />`) {
+		t.Error("port input must use the compact .hs-num-input class")
+	}
+
+	cssBytes, err := webFS.ReadFile("web/style.css")
+	if err != nil {
+		t.Fatalf("read embedded style.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, needle := range []string{
+		`.settings-panel {`,
+		`.hs-pin-preview-box {`,
+		`.switch-row {`,
+		`.more-details summary {`,
+		`.host-settings-footer {`,
+		`.hs-num-input {`,
+		`width: 78px;`,
+	} {
+		if !strings.Contains(css, needle) {
+			t.Errorf("style.css missing settings relayout rule %q", needle)
+		}
+	}
+
+	appBytes, err := webFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	app := string(appBytes)
+	for _, needle := range []string{
+		`function renderHostSettingsPin()`,
+		`function setHostSettingsPinMode(manual)`,
+		`function randomizeHostSettingsPin()`,
+		`randomSixDigitPIN()`,
+		`cryptoObj.getRandomValues(buf)`,
+		`$('hs-more-details').open = true;`,
+	} {
+		if !strings.Contains(app, needle) {
+			t.Errorf("app.js missing random-PIN / compact-layout wiring %q", needle)
+		}
 	}
 }

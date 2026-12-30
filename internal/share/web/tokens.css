@@ -2,6 +2,8 @@
  * Light: ink / bg 13.20:1 · accent-ink / accent 7.04:1 · flip-ink / flip-bg 14.34:1 (18/18 WCAG AA/AAA)
  * Dark:  ink / bg 16.12:1 · accent-ink / accent 9.88:1 · flip-ink / flip-bg 14.87:1 (18/18 WCAG AA/AAA)
  * 100% offline: uses bundled Public Sans + system CJK/Japanese stacks (no external CDN).
+ * All derived tokens are literal hex/rgba values (no color-mix): keeps bubbles, borders,
+ * composer and send button visible on older mobile browsers (UC / legacy Blink) and black-white modes.
  */
 
 /* Block 1: Light Celadon Mineral (青瓷天青) */
@@ -48,6 +50,42 @@
   --space-section: clamp(2.4rem, 4vw, 3.6rem);
   --space-card: clamp(0.95rem, 1.5vw, 1.3rem);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Derived optical tokens — literal equivalents (re-evaluated on nested [data-world]) */
+  --line: rgba(30, 42, 43, 0.12);
+  --line-strong: rgba(30, 42, 43, 0.24);
+  --accent-soft: #E1EAE9;
+  --accent-line: rgba(31, 94, 99, 0.30);
+  --secondary-soft: #E1E9E5;
+  --warn-soft: #EAE8DF;
+  --danger-soft: #EDE4E2;
+  --glass: rgba(247, 250, 248, 0.84);
+  --flip-line: rgba(239, 244, 242, 0.15);
+  --focus-ring: rgba(31, 94, 99, 0.52);
+  /* Chat & composer surfaces */
+  --surface-alt: #F3F6F4;
+  --surface-hover: #E8EBEA;
+  --chat-me: #D7E1DC;
+  --chat-me-line: rgba(46, 95, 71, 0.36);
+  --accent-hover: #1F565A;
+  /* Additional literal mixes used by toasts & host panel */
+  --ink-ring: rgba(30, 42, 43, 0.16);
+  --danger-line: rgba(119, 46, 48, 0.529);
+  --danger-line-strong: rgba(121, 46, 48, 0.544);
+  --danger-tint: #E8DAD8;
+  --danger-tint-strong: #E6D5D4;
+  --accent-tint: #D0DEDD;
+  --flip-accent-soft: #E2CAA1;
+  --flip-surface-soft: #364445;
+  --flip-accent-ring: rgba(224, 195, 148, 0.52);
+  --flip-accent-line: rgba(224, 195, 148, 0.45);
+  --secondary-line: rgba(46, 95, 71, 0.28);
+  /* Tinted shadows & scrim derived from own ink (zero dead gray) */
+  --shadow-color: rgba(30, 42, 43, 0.12);
+  --shadow-sm: 0 2px 10px rgba(30, 42, 43, 0.07);
+  --shadow-md: 0 14px 36px -14px rgba(30, 42, 43, 0.18);
+  --shadow-lg: 0 28px 60px -22px rgba(30, 42, 43, 0.24);
+  --backdrop: rgba(30, 42, 43, 0.40);
 }
 
 :root:lang(ja) {
@@ -55,27 +93,7 @@
   --font-sans: "Public Sans", -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
 }
 
-/* Block 2: Light derived optical tokens (re-evaluates cleanly on nested [data-world]) */
-:root, [data-world] {
-  --line: color-mix(in srgb, var(--ink) 12%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 24%, transparent);
-  --accent-soft: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  --accent-line: color-mix(in srgb, var(--accent) 30%, transparent);
-  --secondary-soft: color-mix(in srgb, var(--secondary) 11%, var(--surface));
-  --warn-soft: color-mix(in srgb, var(--warn) 11%, var(--surface));
-  --danger-soft: color-mix(in srgb, var(--danger) 11%, var(--surface));
-  --glass: color-mix(in srgb, var(--surface) 84%, transparent);
-  --flip-line: color-mix(in srgb, var(--flip-ink) 15%, transparent);
-  --focus-ring: color-mix(in srgb, var(--accent) 52%, transparent);
-  /* Tinted shadows & scrim derived from own ink (zero dead gray) */
-  --shadow-color: color-mix(in srgb, var(--ink) 12%, transparent);
-  --shadow-sm: 0 2px 10px color-mix(in srgb, var(--ink) 7%, transparent);
-  --shadow-md: 0 14px 36px -14px color-mix(in srgb, var(--ink) 18%, transparent);
-  --shadow-lg: 0 28px 60px -22px color-mix(in srgb, var(--ink) 24%, transparent);
-  --backdrop: color-mix(in srgb, var(--ink) 40%, transparent);
-}
-
-/* Block 3: Dark Celadon Mineral via OS preference */
+/* Block 2: Dark Celadon Mineral via OS preference */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --world-name: "Celadon Mineral Dark";
@@ -108,16 +126,34 @@
     --flip-accent-ink: #FBF8F3;
 
     /* Dark derived optical tokens */
-    --line: color-mix(in srgb, var(--ink) 13%, transparent);
-    --line-strong: color-mix(in srgb, var(--ink) 26%, transparent);
-    --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
-    --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
-    --secondary-soft: color-mix(in srgb, var(--secondary) 14%, var(--surface));
-    --warn-soft: color-mix(in srgb, var(--warn) 14%, var(--surface));
-    --danger-soft: color-mix(in srgb, var(--danger) 14%, var(--surface));
-    --glass: color-mix(in srgb, var(--surface) 84%, transparent);
-    --flip-line: color-mix(in srgb, var(--flip-ink) 15%, transparent);
-    --focus-ring: color-mix(in srgb, var(--accent) 52%, transparent);
+    --line: rgba(244, 238, 228, 0.13);
+    --line-strong: rgba(244, 238, 228, 0.26);
+    --accent-soft: #233435;
+    --accent-line: rgba(116, 203, 210, 0.34);
+    --secondary-soft: #273530;
+    --warn-soft: #333227;
+    --danger-soft: #352D2C;
+    --glass: rgba(23, 30, 30, 0.84);
+    --flip-line: rgba(15, 30, 29, 0.15);
+    --focus-ring: rgba(116, 203, 210, 0.52);
+    /* Chat & composer surfaces */
+    --surface-alt: #121818;
+    --surface-hover: #262D2C;
+    --chat-me: #2A3832;
+    --chat-me-line: rgba(139, 192, 156, 0.36);
+    --accent-hover: #88D1D5;
+    /* Additional literal mixes used by toasts & host panel */
+    --ink-ring: rgba(244, 238, 228, 0.16);
+    --danger-line: rgba(240, 168, 159, 0.541);
+    --danger-line-strong: rgba(240, 166, 157, 0.556);
+    --danger-tint: #3A2F2E;
+    --danger-tint-strong: #3E3130;
+    --accent-tint: #283D3E;
+    --flip-accent-soft: #02585E;
+    --flip-surface-soft: #E6E3DE;
+    --flip-accent-ring: rgba(0, 98, 104, 0.52);
+    --flip-accent-line: rgba(0, 98, 104, 0.45);
+    --secondary-line: rgba(139, 192, 156, 0.28);
     /* Dark-mode shadows & scrim anchor to deep obsidian (NEVER light --ink) */
     --shadow-color: rgba(6, 3, 10, 0.55);
     --shadow-sm: 0 2px 12px rgba(5, 2, 10, 0.36);
@@ -127,7 +163,7 @@
   }
 }
 
-/* Block 4: Dark Celadon Mineral via explicit theme / world attribute */
+/* Block 3: Dark Celadon Mineral via explicit theme / world attribute */
 [data-theme="dark"], [data-world="celadon-dark"] {
   --world-name: "Celadon Mineral Dark";
   --world-label: "青瓷天青 · 暗夜";
@@ -159,16 +195,34 @@
   --flip-accent-ink: #FBF8F3;
 
   /* Dark derived optical tokens */
-  --line: color-mix(in srgb, var(--ink) 13%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 26%, transparent);
-  --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface));
-  --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
-  --secondary-soft: color-mix(in srgb, var(--secondary) 14%, var(--surface));
-  --warn-soft: color-mix(in srgb, var(--warn) 14%, var(--surface));
-  --danger-soft: color-mix(in srgb, var(--danger) 14%, var(--surface));
-  --glass: color-mix(in srgb, var(--surface) 84%, transparent);
-  --flip-line: color-mix(in srgb, var(--flip-ink) 15%, transparent);
-  --focus-ring: color-mix(in srgb, var(--accent) 52%, transparent);
+  --line: rgba(244, 238, 228, 0.13);
+  --line-strong: rgba(244, 238, 228, 0.26);
+  --accent-soft: #233435;
+  --accent-line: rgba(116, 203, 210, 0.34);
+  --secondary-soft: #273530;
+  --warn-soft: #333227;
+  --danger-soft: #352D2C;
+  --glass: rgba(23, 30, 30, 0.84);
+  --flip-line: rgba(15, 30, 29, 0.15);
+  --focus-ring: rgba(116, 203, 210, 0.52);
+  /* Chat & composer surfaces */
+  --surface-alt: #121818;
+  --surface-hover: #262D2C;
+  --chat-me: #2A3832;
+  --chat-me-line: rgba(139, 192, 156, 0.36);
+  --accent-hover: #88D1D5;
+  /* Additional literal mixes used by toasts & host panel */
+  --ink-ring: rgba(244, 238, 228, 0.16);
+  --danger-line: rgba(240, 168, 159, 0.541);
+  --danger-line-strong: rgba(240, 166, 157, 0.556);
+  --danger-tint: #3A2F2E;
+  --danger-tint-strong: #3E3130;
+  --accent-tint: #283D3E;
+  --flip-accent-soft: #02585E;
+  --flip-surface-soft: #E6E3DE;
+  --flip-accent-ring: rgba(0, 98, 104, 0.52);
+  --flip-accent-line: rgba(0, 98, 104, 0.45);
+  --secondary-line: rgba(139, 192, 156, 0.28);
   /* Dark-mode shadows & scrim anchor to deep obsidian (NEVER light --ink) */
   --shadow-color: rgba(6, 3, 10, 0.55);
   --shadow-sm: 0 2px 12px rgba(5, 2, 10, 0.36);

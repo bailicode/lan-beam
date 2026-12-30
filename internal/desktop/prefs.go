@@ -35,6 +35,7 @@ type StoragePaths struct {
 	Portable       bool
 	BaseDir        string
 	PrefsPath      string
+	DataDir        string
 	WebViewDataDir string
 	TLSDir         string
 }
@@ -58,30 +59,36 @@ type Rect struct {
 
 // Preferences stores persisted desktop startup settings.
 type Preferences struct {
-	ConfigVersion             int    `json:"configVersion,omitempty"`
-	RootDir                   string `json:"rootDir,omitempty"`
-	Port                      int    `json:"port,omitempty"`
-	InboxDir                  string `json:"inboxDir,omitempty"`
-	PIN                       string `json:"pin,omitempty"`
-	ReadOnly                  bool   `json:"readOnly,omitempty"`
-	DirPaused                 bool   `json:"dirPaused,omitempty"`
-	AllowDelete               bool   `json:"allowDelete,omitempty"`
-	Persist                   bool   `json:"persist,omitempty"`
-	TrayIdleAutoPauseDisabled bool   `json:"trayIdleAutoPauseDisabled,omitempty"`
-	TrayIdleMinutes           int    `json:"trayIdleMinutes,omitempty"`
-	Title                     string `json:"title,omitempty"`
-	Language                  string `json:"language,omitempty"`
-	HTTPS                     bool   `json:"https,omitempty"`
-	TLSCertFile               string `json:"tlsCertFile,omitempty"`
-	TLSKeyFile                string `json:"tlsKeyFile,omitempty"`
-	WindowWidth               int    `json:"windowWidth,omitempty"`
-	WindowHeight              int    `json:"windowHeight,omitempty"`
-	WindowMaximized           bool   `json:"windowMaximized,omitempty"`
-	AutoUpdateDisabled        bool   `json:"autoUpdateDisabled,omitempty"`
-	SkippedUpdateVersion      string `json:"skippedUpdateVersion,omitempty"`
-	LastUpdateCheckAt         int64  `json:"lastUpdateCheckAt,omitempty"`
-	UpdateCheckDay            string `json:"updateCheckDay,omitempty"`
-	UpdateCheckCountToday     int    `json:"updateCheckCountToday,omitempty"`
+	ConfigVersion             int               `json:"configVersion,omitempty"`
+	RootDir                   string            `json:"rootDir,omitempty"`
+	Port                      int               `json:"port,omitempty"`
+	InboxDir                  string            `json:"inboxDir,omitempty"`
+	InboxCleanupDisabled      bool              `json:"inboxCleanupDisabled,omitempty"`
+	InboxMaxMB                int               `json:"inboxMaxMB,omitempty"`
+	InboxRetainDays           int               `json:"inboxRetainDays,omitempty"`
+	PIN                       string            `json:"pin,omitempty"`
+	ReadOnly                  bool              `json:"readOnly,omitempty"`
+	DirPaused                 bool              `json:"dirPaused,omitempty"`
+	DirShared                 bool              `json:"dirShared,omitempty"`
+	AllowDelete               bool              `json:"allowDelete,omitempty"`
+	Persist                   bool              `json:"persist,omitempty"`
+	ShowSenderIP              bool              `json:"showSenderIP,omitempty"`
+	TrayIdleAutoPauseDisabled bool              `json:"trayIdleAutoPauseDisabled,omitempty"`
+	TrayIdleMinutes           int               `json:"trayIdleMinutes,omitempty"`
+	Title                     string            `json:"title,omitempty"`
+	Language                  string            `json:"language,omitempty"`
+	HTTPS                     bool              `json:"https,omitempty"`
+	TLSCertFile               string            `json:"tlsCertFile,omitempty"`
+	TLSKeyFile                string            `json:"tlsKeyFile,omitempty"`
+	WindowWidth               int               `json:"windowWidth,omitempty"`
+	WindowHeight              int               `json:"windowHeight,omitempty"`
+	WindowMaximized           bool              `json:"windowMaximized,omitempty"`
+	AutoUpdateDisabled        bool              `json:"autoUpdateDisabled,omitempty"`
+	SkippedUpdateVersion      string            `json:"skippedUpdateVersion,omitempty"`
+	LastUpdateCheckAt         int64             `json:"lastUpdateCheckAt,omitempty"`
+	UpdateCheckDay            string            `json:"updateCheckDay,omitempty"`
+	UpdateCheckCountToday     int               `json:"updateCheckCountToday,omitempty"`
+	NetworkDecisions          map[string]string `json:"networkDecisions,omitempty"`
 }
 
 // ScaleDIP converts device-independent pixels (96 DPI) to physical pixels at dpi.
@@ -180,11 +187,16 @@ func (p *Preferences) ApplyOptions(opts share.Options) {
 	p.RootDir = opts.RootDir
 	p.Port = opts.Port
 	p.InboxDir = inbox
+	p.InboxCleanupDisabled = opts.InboxCleanupDisabled
+	p.InboxMaxMB = opts.InboxMaxMB
+	p.InboxRetainDays = opts.InboxRetainDays
 	p.PIN = opts.PIN
 	p.ReadOnly = opts.ReadOnly
 	p.DirPaused = opts.DirPaused
+	p.DirShared = !opts.NoDirShare
 	p.AllowDelete = opts.AllowDelete
 	p.Persist = opts.Persist
+	p.ShowSenderIP = opts.ShowSenderIP
 	p.TrayIdleAutoPauseDisabled = opts.TrayIdleAutoPauseDisabled
 	p.TrayIdleMinutes = opts.TrayIdleMinutes
 	p.Title = opts.Title
@@ -197,6 +209,18 @@ func (p *Preferences) ApplyOptions(opts share.Options) {
 	p.LastUpdateCheckAt = opts.LastUpdateCheckAt
 	p.UpdateCheckDay = opts.UpdateCheckDay
 	p.UpdateCheckCountToday = opts.UpdateCheckCountToday
+	p.NetworkDecisions = cloneNetworkDecisions(opts.NetworkDecisions)
+}
+
+func cloneNetworkDecisions(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // UpdatePreferences atomically loads, mutates, and persists preferences under a mutex.
@@ -293,6 +317,7 @@ func ResolveStoragePathsForExecutable(exePath string, forcePortable bool, userCo
 			Portable:       true,
 			BaseDir:        baseDir,
 			PrefsPath:      filepath.Join(dataDir, "config.json"),
+			DataDir:        dataDir,
 			WebViewDataDir: filepath.Join(dataDir, "WebView2"),
 			TLSDir:         filepath.Join(dataDir, "tls"),
 		}
@@ -310,6 +335,10 @@ func ResolveStoragePathsForExecutable(exePath string, forcePortable bool, userCo
 		}
 		tlsDir = filepath.Join(userConfigDir, "LanBeam", "tls")
 	}
+	dataDir := ""
+	if strings.TrimSpace(userConfigDir) != "" {
+		dataDir = filepath.Join(userConfigDir, "LanBeam", "data")
+	}
 	var webViewDir string
 	if strings.TrimSpace(userCacheDir) != "" {
 		webViewDir = filepath.Join(userCacheDir, "LanBeam", "WebView2")
@@ -318,6 +347,7 @@ func ResolveStoragePathsForExecutable(exePath string, forcePortable bool, userCo
 		Portable:       false,
 		BaseDir:        "",
 		PrefsPath:      prefsPath,
+		DataDir:        dataDir,
 		WebViewDataDir: webViewDir,
 		TLSDir:         tlsDir,
 	}
@@ -326,6 +356,11 @@ func ResolveStoragePathsForExecutable(exePath string, forcePortable bool, userCo
 // DefaultPrefsPath returns the OS-standard per-user config file path.
 func DefaultPrefsPath() string {
 	return ResolveStoragePaths(false).PrefsPath
+}
+
+// DefaultDataDir returns the OS-standard per-user private storage directory.
+func DefaultDataDir() string {
+	return ResolveStoragePaths(false).DataDir
 }
 
 // LoadPreferences reads saved preferences from path, returning zero values if absent.
@@ -385,11 +420,16 @@ func PreferencesFromOptions(opts share.Options) Preferences {
 		RootDir:                   opts.RootDir,
 		Port:                      opts.Port,
 		InboxDir:                  inbox,
+		InboxCleanupDisabled:      opts.InboxCleanupDisabled,
+		InboxMaxMB:                opts.InboxMaxMB,
+		InboxRetainDays:           opts.InboxRetainDays,
 		PIN:                       opts.PIN,
 		ReadOnly:                  opts.ReadOnly,
 		DirPaused:                 opts.DirPaused,
+		DirShared:                 !opts.NoDirShare,
 		AllowDelete:               opts.AllowDelete,
 		Persist:                   opts.Persist,
+		ShowSenderIP:              opts.ShowSenderIP,
 		TrayIdleAutoPauseDisabled: opts.TrayIdleAutoPauseDisabled,
 		TrayIdleMinutes:           opts.TrayIdleMinutes,
 		Title:                     opts.Title,
@@ -402,6 +442,7 @@ func PreferencesFromOptions(opts share.Options) Preferences {
 		LastUpdateCheckAt:         opts.LastUpdateCheckAt,
 		UpdateCheckDay:            opts.UpdateCheckDay,
 		UpdateCheckCountToday:     opts.UpdateCheckCountToday,
+		NetworkDecisions:          cloneNetworkDecisions(opts.NetworkDecisions),
 	}
 }
 

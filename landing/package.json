@@ -1,0 +1,11 @@
+{
+  "name": "landing-page",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-contained monochrome landing page with @thesvg/ui glass icons — zero runtime dependencies",
+  "scripts": {
+    "dev": "node dev.mjs",
+    "start": "node dev.mjs"
+  }
+}
