@@ -1,9 +1,10 @@
 name: CI
 
-# 每次 push / PR 到 main 的三端门禁、全平台交叉编译与产物校验：
-#   - 三端门禁：gofmt / go vet / 前端与红线护栏 / go test -race（Unix）与 go test（Windows）
-#   - Linux 侧补做 6 个目标平台的交叉 go vet，提前暴露平台相关代码问题
-#   - 全平台零 CGO 交叉编译 6 个二进制并校验产物非空
+# 每次 push / PR 到 main 的门禁、全平台交叉编译与产物校验：
+#   - 双端门禁：gofmt / go vet / 前端与红线护栏 / go test -race（Ubuntu）与 go test（Windows）
+#   - Linux 侧补做 6 个目标平台的交叉 go vet，覆盖 darwin/amd64 与 darwin/arm64
+#   - 全平台零 CGO 交叉编译 6 个二进制并校验产物非空与架构
+#   - macOS runner 队列长期不可用时暂不设置 macOS 门禁；darwin 由交叉 vet + 交叉编译覆盖
 
 on:
   push:
@@ -11,17 +12,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      macos_runner:
-        description: 'macOS runner label (override if default pool is congested)'
-        required: false
-        default: 'macos-15-intel'
-        type: choice
-        options:
-          - macos-15-intel
-          - macos-26-intel
-          - macos-15
-          - macos-latest
 
 permissions:
   contents: read
@@ -36,10 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-          - os: ${{ inputs.macos_runner || 'macos-15-intel' }}
-          - os: windows-latest
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

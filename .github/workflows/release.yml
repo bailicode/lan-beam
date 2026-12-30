@@ -1,7 +1,7 @@
 name: Build and Release
 
 # 全平台多架构自动化构建与发布：
-#   - 三端门禁（gofmt / go vet / 前端与红线护栏 / go test）
+#   - 双端门禁（gofmt / go vet / 前端与红线护栏 / go test；macOS runner 不可用时暂不设 macOS 门禁）
 #   - Windows (windows-latest)：NSIS 安装包 + 便携 ZIP（x64 + arm64）
 #   - macOS   (macos-latest)：DMG + 便携 ZIP（x64 + arm64）
 #   - Linux   (ubuntu-latest)：deb + rpm + 便携 tar.gz（x64 + arm64）
@@ -97,10 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-          - os: ${{ inputs.macos_runner || 'macos-15-intel' }}
-          - os: windows-latest
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
