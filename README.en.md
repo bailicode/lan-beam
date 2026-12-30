@@ -1,11 +1,10 @@
 <p align="center">
+  <img src="./assets/readme/hero.en.svg" width="100%" alt="LanBeam · Share like chatting. Keep everything local." />
+</p>
+<p align="center">
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md"><b>English</b></a> ·
   <a href="README.ja.md">日本語</a>
-</p>
-
-<p align="center">
-  <img src="./assets/readme/hero.en.svg" width="100%" alt="LanBeam · Share like chatting. Keep everything local." />
 </p>
 
 ## Quick Start
@@ -17,7 +16,7 @@
 ## Preview
 
 <p align="center">
-  <img src="./assets/readme/showcase.png" width="100%" alt="LanBeam preview" />
+  <img src="./assets/readme/lan-beam-en.png" width="100%" alt="LanBeam preview" />
 </p>
 
 [Website](https://lanbeam.bailicode.com/) · [Security](SECURITY.md) · [Contributing & Build](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)

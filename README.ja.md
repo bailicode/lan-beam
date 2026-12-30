@@ -1,11 +1,10 @@
 <p align="center">
+  <img src="./assets/readme/hero.ja.svg" width="100%" alt="LanBeam · チャットのように送る、すべてローカル。" />
+</p>
+<p align="center">
   <a href="README.md">简体中文</a> ·
   <a href="README.en.md">English</a> ·
   <a href="README.ja.md"><b>日本語</b></a>
-</p>
-
-<p align="center">
-  <img src="./assets/readme/hero.ja.svg" width="100%" alt="LanBeam · チャットのように送る、すべてローカル。" />
 </p>
 
 ## クイックスタート
@@ -17,7 +16,7 @@
 ## 画面プレビュー
 
 <p align="center">
-  <img src="./assets/readme/showcase.png" width="100%" alt="LanBeam 画面プレビュー" />
+  <img src="./assets/readme/lan-beam-jp.png" width="100%" alt="LanBeam 画面プレビュー" />
 </p>
 
 [公式サイト](https://lanbeam.bailicode.com/) · [セキュリティ](SECURITY.md) · [貢献とビルド](CONTRIBUTING.md) · [更新履歴](CHANGELOG.md) · [MIT License](LICENSE)

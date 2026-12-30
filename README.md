@@ -1,12 +1,13 @@
 <p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="LanBeam · 像聊天一样传输，一切只在本地。Share like chatting. Keep everything local." />
+</p>
+
+<p align="center">
   <a href="README.md"><b>简体中文</b></a> ·
   <a href="README.en.md">English</a> ·
   <a href="README.ja.md">日本語</a>
 </p>
 
-<p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="LanBeam · 像聊天一样传输，一切只在本地。Share like chatting. Keep everything local." />
-</p>
 
 ## 快速上手
 
@@ -17,7 +18,7 @@
 ## 界面预览
 
 <p align="center">
-  <img src="./assets/readme/showcase.png" width="100%" alt="LanBeam 界面预览" />
+  <img src="./assets/readme/lan-beam-cn.png" width="100%" alt="LanBeam 界面预览" />
 </p>
 
 [官网](https://lanbeam.bailicode.com/) · [安全说明](SECURITY.md) · [贡献与构建](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [MIT License](LICENSE)
