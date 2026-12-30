@@ -130,8 +130,9 @@ func TestInboxCleanupSkipsActiveAndSymlinks(t *testing.T) {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 
+	activeCanon := canonicalTestPath(t, active)
 	res, err := runInboxCleanup(root, "received", 1024*1024, 7, now, time.Minute, func(p string) bool {
-		return p == active
+		return p == active || p == activeCanon
 	})
 	if err != nil {
 		t.Fatalf("runInboxCleanup: %v", err)
