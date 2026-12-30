@@ -164,6 +164,7 @@ type Manager struct {
 	cleanupDebounceGen uint64
 	cleanupInterval    time.Duration
 	cleanupStats       InboxCleanupSnapshot
+	startupCleanupDone chan struct{}
 }
 
 // NewManager creates a Manager with normalized initial options.
@@ -182,13 +183,14 @@ func NewManager(opts Options, enableHostAPI bool, actions HostActions) (*Manager
 	}
 	exePath, _ := os.Executable()
 	m := &Manager{
-		opts:          norm,
-		dirPaused:     norm.DirPaused || norm.NoDirShare,
-		lastActivity:  time.Now(),
-		hostToken:     token,
-		enableHostAPI: enableHostAPI,
-		actions:       actions,
-		exePath:       exePath,
+		opts:               norm,
+		dirPaused:          norm.DirPaused || norm.NoDirShare,
+		lastActivity:       time.Now(),
+		hostToken:          token,
+		enableHostAPI:      enableHostAPI,
+		actions:            actions,
+		exePath:            exePath,
+		startupCleanupDone: make(chan struct{}),
 	}
 	if m.actions.DiagnoseFirewall == nil {
 		m.actions.DiagnoseFirewall = func(exePath string, port int) FirewallReport {

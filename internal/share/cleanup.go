@@ -266,7 +266,10 @@ func (m *Manager) startInboxCleanupLoop() {
 		m.armCleanupTimerLocked()
 	}
 	m.mu.Unlock()
-	go m.RunInboxCleanup()
+	go func() {
+		defer close(m.startupCleanupDone)
+		m.RunInboxCleanup()
+	}()
 }
 
 // scheduleInboxCleanup coalesces upload completion and config-change triggers

@@ -45,6 +45,11 @@ func newTestManager(t *testing.T, root string, optsMod func(*Options), actions H
 	if _, err := m.Start(context.Background()); err != nil {
 		t.Fatalf("Manager.Start: %v", err)
 	}
+	select {
+	case <-m.startupCleanupDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup inbox cleanup did not finish")
+	}
 	t.Cleanup(m.Close)
 	return m
 }

@@ -136,7 +136,7 @@ func TestStreamFolderBrowseWithNoDirShareAndPathGuards(t *testing.T) {
 	if rec := doHost(http.MethodPost, "/api/host/open-folder", string(openBody)); rec.Code != http.StatusOK {
 		t.Fatalf("host open-folder(stream path) = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
-	wantAbs := filepath.Join(storage, "received", "sample")
+	wantAbs := canonicalTestPath(t, filepath.Join(storage, "received", "sample"))
 	if len(opened) != 1 || opened[0] != wantAbs {
 		t.Fatalf("opened folders = %v, want [%s]", opened, wantAbs)
 	}

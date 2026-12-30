@@ -32,6 +32,15 @@ func exists(path string) bool {
 	return err == nil
 }
 
+func canonicalTestPath(t *testing.T, path string) string {
+	t.Helper()
+	eval, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", path, err)
+	}
+	return eval
+}
+
 func TestInboxCleanupRetentionAndSizeOrder(t *testing.T) {
 	root := t.TempDir()
 	inbox := filepath.Join(root, "received")
@@ -370,7 +379,7 @@ func TestHostAPIOpenInbox(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("host open-inbox = %d: %s", rec.Code, rec.Body.String())
 	}
-	want := filepath.Join(storage, "received")
+	want := canonicalTestPath(t, filepath.Join(storage, "received"))
 	if opened != want {
 		t.Fatalf("opened = %q, want %q", opened, want)
 	}

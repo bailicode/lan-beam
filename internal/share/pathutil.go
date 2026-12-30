@@ -133,8 +133,35 @@ func ValidateRelPath(rel string) (string, error) {
 	return strings.Join(cleanParts, "/"), nil
 }
 
+// canonicalPath resolves symlinks (and Windows 8.3 short names such as
+// RUNNER~1 -> runneradmin) for the deepest existing ancestor of p, preserving
+// any remaining path components. This keeps symlink-escape checks accurate even
+// when callers pass an unexpanded root path.
+func canonicalPath(p string) string {
+	probe := p
+	var tail []string
+	for {
+		if eval, err := filepath.EvalSymlinks(probe); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				eval = filepath.Join(eval, tail[i])
+			}
+			return eval
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = parent
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
+}
+
 func isWithinRoot(root, candidate string) bool {
-	rel, err := filepath.Rel(root, candidate)
+	rel, err := filepath.Rel(canonicalPath(root), canonicalPath(candidate))
 	if err != nil {
 		return false
 	}

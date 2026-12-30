@@ -10,6 +10,7 @@
 
 ### 问题修复
 - **Linux / macOS 构建因 `undefined: desktop.EnsureConsoleForCLI` 失败**：`main.go` 在 CLI / 帮助 / 版本路径无条件调用 `desktop.EnsureConsoleForCLI()`，而该函数此前仅定义在 Windows 专用的 `console_windows.go`；在 `console_other.go` 补齐非 Windows 空实现并增加跨平台符号护栏测试，三端零 CGO 编译与 CI 门禁恢复通过。
+- **Windows CI 8.3 短路径触发收件目录清理误判与测试竞态**：`SafeResolve` / `scanInboxFiles` 将 `filepath.EvalSymlinks` 展开后的长路径与未展开的短路径（如 `RUNNER~1` vs `runneradmin`）直接比较，导致「symlink escapes shared root」误报及打开目录路径断言不一致；统一在 `isWithinRoot` 规范化两端路径，并让测试等待启动期清理 goroutine 完成后再准备样本文件，消除收件清理快照竞态。
 
 ## v0.1.0 - 2026-12-30
 
