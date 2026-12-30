@@ -9,6 +9,8 @@
 <!-- 每次变更在此追加面向用户的记录；发布前归档至对应版本。 -->
 
 ### 问题修复
+- **Landing Cloudflare Pages 部署工作流健壮性（`.github/workflows/cloudflare-pages.yml`）**：项目名、分支、目录与凭证改由 `env` 统一注入并前置校验，部署前确认 `./landing/index.html` 存在；新增幂等创建 Pages 项目（仅查询返回 404 时创建，409 视为已就绪，401/403 等异常直接失败并输出 CF 响应体），避免 `wrangler pages deploy` 报 `8000007 Project not found` 或凭证缺失时难以定位；升级 `cloudflare/wrangler-action@v4` 并配置 `cloudflare-pages` 环境与官网 URL，与 `pages.yml` 互不干扰。
+- **构建 / 发布与双 Pages 工作流统一升级**：`ci.yml` 与 `release.yml` 改用 `go-version-file: go.mod` 读取 Go 版本、升级 `actions/checkout@v7` / `setup-go@v7` / `setup-node@v6` / `upload-artifact@v7` / `download-artifact@v8`，增加 6 目标交叉 `go vet`、`GOFLAGS=-buildvcs=false` 确定性构建、交叉编译产物的 `file` 架构断言及发布前 `sha256sum -c SHA256SUMS.txt` 校验；`pages.yml` 升级 `configure-pages@v6` / `upload-pages-artifact@v4` / `deploy-pages@v5` 并校验入口文件；`scripts/check.sh` / `check.ps1` 与 `main_test.go` 的部署护栏同步更新，避免版本升级后门禁误报。
 - **Linux / macOS 构建因 `undefined: desktop.EnsureConsoleForCLI` 失败**：`main.go` 在 CLI / 帮助 / 版本路径无条件调用 `desktop.EnsureConsoleForCLI()`，而该函数此前仅定义在 Windows 专用的 `console_windows.go`；在 `console_other.go` 补齐非 Windows 空实现并增加跨平台符号护栏测试，三端零 CGO 编译与 CI 门禁恢复通过。
 - **Windows CI 8.3 短路径触发收件目录清理误判与测试竞态**：`SafeResolve` / `scanInboxFiles` 将 `filepath.EvalSymlinks` 展开后的长路径与未展开的短路径（如 `RUNNER~1` vs `runneradmin`）直接比较，导致「symlink escapes shared root」误报及打开目录路径断言不一致；统一在 `isWithinRoot` 规范化两端路径，并让测试等待启动期清理 goroutine 完成后再准备样本文件，消除收件清理快照竞态。
 

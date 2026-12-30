@@ -703,7 +703,7 @@ func TestLandingCloudflarePagesDeploymentGuardrails(t *testing.T) {
 
 	// GitHub Pages deployment stays enabled alongside Cloudflare Pages.
 	pages := read(filepath.Join(".github", "workflows", "pages.yml"))
-	for _, needle := range []string{"actions/upload-pages-artifact@v3", "actions/deploy-pages@v4"} {
+	for _, needle := range []string{"actions/upload-pages-artifact@v4", "actions/deploy-pages@v5"} {
 		if !strings.Contains(pages, needle) {
 			t.Errorf("GitHub Pages workflow must remain intact and contain %q", needle)
 		}
@@ -711,7 +711,7 @@ func TestLandingCloudflarePagesDeploymentGuardrails(t *testing.T) {
 
 	cf := read(filepath.Join(".github", "workflows", "cloudflare-pages.yml"))
 	for _, needle := range []string{
-		"cloudflare/wrangler-action@v3",
+		"cloudflare/wrangler-action@v4",
 		"CLOUDFLARE_API_TOKEN",
 		"CLOUDFLARE_ACCOUNT_ID",
 		"--project-name=lanbeam",

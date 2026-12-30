@@ -1,67 +1,123 @@
 name: CI
 
+# 每次 push / PR 到 main 的三端门禁、全平台交叉编译与产物校验：
+#   - 三端门禁：gofmt / go vet / 前端与红线护栏 / go test -race（Unix）与 go test（Windows）
+#   - Linux 侧补做 6 个目标平台的交叉 go vet，提前暴露平台相关代码问题
+#   - 全平台零 CGO 交叉编译 6 个二进制并校验产物非空
+
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  verify:
+    name: Gate check (${{ matrix.os }})
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
         with:
-          go-version: '1.24'
-      - uses: actions/setup-node@v4
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
+
       - name: Run gate check (Unix with -race)
         if: runner.os != 'Windows'
         run: bash scripts/check.sh
+
       - name: Run gate check (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: pwsh -ExecutionPolicy Bypass -File scripts/check.ps1
+
+      - name: Cross-platform Go vet (Windows / macOS / Linux x amd64 / arm64)
+        if: runner.os == 'Linux'
+        run: |
+          for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            echo "==> go vet ${os}/${arch}"
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go vet ./...
+          done
+
       - name: Build single binary (Unix)
         if: runner.os != 'Windows'
         env:
           CGO_ENABLED: '0'
-        run: go build -trimpath -ldflags "-s -w" -o output/LanBeam .
+          GOFLAGS: -buildvcs=false
+        run: |
+          go build -trimpath -ldflags "-s -w" -o output/LanBeam .
+          test -s output/LanBeam
+
       - name: Build desktop GUI binary (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          GOFLAGS: -buildvcs=false
         run: |
-          $env:CGO_ENABLED = '0'
+          go run ./cmd/release-helper syso --arch all --out-dir .
+          if ($LASTEXITCODE -ne 0) { throw "failed to generate Windows icon resources" }
           try {
-            go run ./cmd/release-helper syso --arch all --out-dir .
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             go build -trimpath -ldflags "-s -w -H=windowsgui" -o output/LanBeam.exe .
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { throw "Windows GUI build failed" }
           } finally {
             Remove-Item -Force resource_windows_amd64.syso, resource_windows_arm64.syso -ErrorAction SilentlyContinue
           }
+          if (-not (Test-Path "output/LanBeam.exe") -or (Get-Item "output/LanBeam.exe").Length -eq 0) {
+            throw "missing or empty output/LanBeam.exe"
+          }
 
   cross-build:
+    name: Cross-compile all targets
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
+          cache: true
+
       - name: Cross-compile all targets (zero CGO)
+        env:
+          GOFLAGS: -buildvcs=false
         run: bash scripts/build.sh all
-      - name: Verify LanBeam cross-build outputs
+
+      - name: Verify LanBeam cross-build outputs and architectures
         run: |
-          for target in \
-            output/windows-amd64/LanBeam.exe \
-            output/windows-arm64/LanBeam.exe \
-            output/linux-amd64/LanBeam \
-            output/linux-arm64/LanBeam \
-            output/darwin-amd64/LanBeam \
-            output/darwin-arm64/LanBeam; do
-            test -f "$target" || { echo "Missing expected output: $target" >&2; exit 1; }
+          declare -A expected=(
+            ["output/windows-amd64/LanBeam.exe"]="x86-64"
+            ["output/windows-arm64/LanBeam.exe"]="ARM64"
+            ["output/linux-amd64/LanBeam"]="x86-64"
+            ["output/linux-arm64/LanBeam"]="ARM aarch64"
+            ["output/darwin-amd64/LanBeam"]="Mach-O 64-bit x86_64"
+            ["output/darwin-arm64/LanBeam"]="Mach-O 64-bit arm64"
+          )
+          for target in "${!expected[@]}"; do
+            test -s "$target" || { echo "Missing or empty output: $target" >&2; exit 1; }
+            info="$(file "$target")"
+            echo "$info"
+            grep -Fq "${expected[$target]}" <<< "$info" || {
+              echo "Unexpected architecture for ${target}: expected '${expected[$target]}'" >&2
+              exit 1
+            }
           done

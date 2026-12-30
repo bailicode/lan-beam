@@ -66,8 +66,8 @@ if ! grep -Fq 'id="network-guard-modal"' internal/share/web/index.html ||
   exit 1
 fi
 
-if ! grep -Fq 'actions/deploy-pages@v4' .github/workflows/pages.yml ||
-  ! grep -Fq 'cloudflare/wrangler-action@v3' .github/workflows/cloudflare-pages.yml ||
+if ! grep -Fq 'actions/deploy-pages@v5' .github/workflows/pages.yml ||
+  ! grep -Fq 'cloudflare/wrangler-action@v4' .github/workflows/cloudflare-pages.yml ||
   ! grep -Fq 'CLOUDFLARE_API_TOKEN' .github/workflows/cloudflare-pages.yml ||
   ! grep -Fq 'CLOUDFLARE_ACCOUNT_ID' .github/workflows/cloudflare-pages.yml ||
   ! grep -Fq 'pages deploy ./landing --project-name=lanbeam' .github/workflows/cloudflare-pages.yml ||

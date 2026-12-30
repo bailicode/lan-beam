@@ -82,8 +82,8 @@ if ($indexHtml -notmatch 'id="network-guard-modal"' -or $appJs -notmatch '/api/h
 
 $pagesYml = Get-Content -Raw ".github/workflows/pages.yml"
 $cfPagesYml = Get-Content -Raw ".github/workflows/cloudflare-pages.yml"
-if ($pagesYml -notmatch 'actions/deploy-pages@v4' -or
-    $cfPagesYml -notmatch 'cloudflare/wrangler-action@v3' -or
+if ($pagesYml -notmatch 'actions/deploy-pages@v5' -or
+    $cfPagesYml -notmatch 'cloudflare/wrangler-action@v4' -or
     $cfPagesYml -notmatch 'CLOUDFLARE_API_TOKEN' -or
     $cfPagesYml -notmatch 'CLOUDFLARE_ACCOUNT_ID' -or
     $cfPagesYml -notmatch 'pages deploy \./landing --project-name=lanbeam' -or
