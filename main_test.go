@@ -751,3 +751,75 @@ func TestLandingCloudflarePagesDeploymentGuardrails(t *testing.T) {
 		}
 	}
 }
+
+func TestCIWorkflowsAvoidBlockingMacOSGate(t *testing.T) {
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(data)
+	}
+	jobBlock := func(workflow, job string) string {
+		t.Helper()
+		lines := strings.Split(workflow, "\n")
+		header := "  " + job + ":"
+		start := -1
+		for i, line := range lines {
+			if line == header {
+				start = i
+				break
+			}
+		}
+		if start < 0 {
+			t.Fatalf("job %q not found", job)
+		}
+		end := len(lines)
+		for i := start + 1; i < len(lines); i++ {
+			line := lines[i]
+			if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") && strings.HasSuffix(strings.TrimSpace(line), ":") {
+				end = i
+				break
+			}
+		}
+		return strings.Join(lines[start:end], "\n")
+	}
+
+	// CI 门禁不得再调度 macOS hosted runner：GitHub 容量受限时整条 CI 会被拖红
+	// （run 52726241510 的 Gate check (macos-15-intel) 排队 15 分钟仍未分配到 runner）。
+	// darwin 由 Linux 侧交叉 go vet 与 scripts/build.sh all 交叉编译 + file 架构断言覆盖。
+	ci := read(filepath.Join(".github", "workflows", "ci.yml"))
+	if strings.Contains(ci, "macos-") || strings.Contains(ci, "inputs.macos_runner") {
+		t.Error("ci.yml must not schedule macOS hosted runners; darwin is covered by cross-platform go vet and cross-build")
+	}
+	for _, needle := range []string{
+		"os: [ubuntu-latest, windows-latest]",
+		"windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64",
+		`["output/darwin-amd64/LanBeam"]="Mach-O 64-bit x86_64"`,
+		`["output/darwin-arm64/LanBeam"]="Mach-O 64-bit arm64"`,
+	} {
+		if !strings.Contains(ci, needle) {
+			t.Errorf("ci.yml missing darwin coverage guard %q", needle)
+		}
+	}
+
+	// Release 的 gate 同样不得包含 macOS；仅打包 DMG/ZIP 的 build-macos 允许使用可覆盖的 macOS runner。
+	release := read(filepath.Join(".github", "workflows", "release.yml"))
+	gate := jobBlock(release, "gate")
+	if strings.Contains(gate, "macos") {
+		t.Error("release.yml gate job must not schedule macOS hosted runners")
+	}
+	if !strings.Contains(gate, "os: [ubuntu-latest, windows-latest]") {
+		t.Error("release.yml gate matrix must stay ubuntu-latest + windows-latest")
+	}
+	buildMacOS := jobBlock(release, "build-macos")
+	for _, needle := range []string{
+		"runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}",
+		"scripts/release/package-macos.sh",
+	} {
+		if !strings.Contains(buildMacOS, needle) {
+			t.Errorf("release.yml build-macos missing %q", needle)
+		}
+	}
+}

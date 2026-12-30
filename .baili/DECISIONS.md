@@ -513,3 +513,10 @@
 ### [2026-12-30] T20 实现决策与永久护栏：ECC Level H + 内嵌 L LOGO
 - **关键实现假设**：纯 Go 无新增依赖；`EncodeQR` 从 ECC Level L 升为 Level H（30% 容错，Versions 1–10 最大字节容量 119），格式信息由 `0b01` 改为 `0b10`；`RenderSVG()` 在模块网格对齐的中心白底静区上以嵌套 `<svg>` 内嵌 `web/logo.svg` 的真实内容（梯度 id 重命名为 `lb-qr-logo-bg`，静区宽约 20% 且面积 ≤10%，远低于 H 容错预算）；`RenderTerminal()` 保持纯码不叠加图形。
 - **永久护栏**：`qrcode_test.go` 新增 `TestEncodeQRVersionsAndInvariants`（Level H 版本/容量/格式信息双拷贝与 ECC 位断言）与 `TestRenderSVGCenterLogoGuardrails`（L 字形路径、白底静区、LOGO 面积 ≤10%、终端纯码），纳入 `scripts/check` 全量门禁。
+
+### [2026-12-30] 永久护栏：CI 门禁去除 macOS hosted runner 依赖（/baili-fix）
+- **现象**：run `52726241510`（提交 `707fb95`）的 `Gate check (macos-15-intel)` 在 GitHub Actions 上报 `The job was not acquired by Runner of type hosted even after multiple attempts` 与 `Internal server error`，排队 15 分钟后被取消，`runner_id` 始终为 0；此前 `macos-latest` 门禁同样连续复现（run `52724354677`）。同一 run 的 Ubuntu、Windows、交叉编译任务均成功。
+- **根因**：GitHub-hosted macOS runner 容量受限/分配失败，任务从未获得执行机器，属外部基础设施问题，并非工作流表达式或代码缺陷（`labels` 正确为 `macos-15-intel`）。移除 macOS 门禁后的最新提交 `ccbdbcd`（run `52729206581`）CI 已全绿。
+- **修复边界**：`ci.yml` 与 `release.yml` 的 `gate` 矩阵统一为 `os: [ubuntu-latest, windows-latest]`，并移除 `ci.yml` 的 `macos_runner` 输入；`release.yml` 的 `build-macos`（DMG + 便携 ZIP 打包）保留，继续通过 `macos_runner` 输入在 `macos-15-intel` / `macos-26-intel` / `macos-15` / `macos-latest` 间切换；darwin 覆盖由 Linux 侧 6 目标交叉 `go vet`（含 `darwin/amd64`、`darwin/arm64`）与 `scripts/build.sh all` 交叉编译 + `file` 架构断言承担。
+- **新增永久护栏**：`main_test.go` 新增 `TestCIWorkflowsAvoidBlockingMacOSGate`——静态锁定 `ci.yml` 不得出现 `macos-` 或 `inputs.macos_runner`、必须保留 `os: [ubuntu-latest, windows-latest]` 与 darwin 交叉 vet/架构断言；锁定 `release.yml` 的 `gate` 任务不含 `macos`，`build-macos` 保留 `macos_runner` 覆盖入口与 `scripts/release/package-macos.sh` 打包脚本，纳入 `scripts/check` 全量门禁。
+- **Proof**：`scripts/check.ps1` 全绿（0 error / 0 warning）；GitHub Actions run `52729206581`（`ccbdbcd`）三任务全部 success；run `52726241510` job `163184176588` 的失败注解作为根因证据。
