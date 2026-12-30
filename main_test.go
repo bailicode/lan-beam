@@ -680,6 +680,15 @@ func TestCLIHelpSubcommandAndConsoleAttachOrder(t *testing.T) {
 	if !strings.Contains(body, "wantsConsole(os.Args[1:])") {
 		t.Fatal("main() must only allocate a console for CLI/help/version args")
 	}
+	for _, rel := range []string{"internal/desktop/console_windows.go", "internal/desktop/console_other.go"} {
+		raw, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if !strings.Contains(string(raw), "func EnsureConsoleForCLI()") {
+			t.Fatalf("%s must define EnsureConsoleForCLI() so main.go cross-compiles on all platforms", rel)
+		}
+	}
 }
 
 func TestLandingCloudflarePagesDeploymentGuardrails(t *testing.T) {

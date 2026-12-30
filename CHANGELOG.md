@@ -8,6 +8,9 @@
 
 <!-- 每次变更在此追加面向用户的记录；发布前归档至对应版本。 -->
 
+### 问题修复
+- **Linux / macOS 构建因 `undefined: desktop.EnsureConsoleForCLI` 失败**：`main.go` 在 CLI / 帮助 / 版本路径无条件调用 `desktop.EnsureConsoleForCLI()`，而该函数此前仅定义在 Windows 专用的 `console_windows.go`；在 `console_other.go` 补齐非 Windows 空实现并增加跨平台符号护栏测试，三端零 CGO 编译与 CI 门禁恢复通过。
+
 ## v0.1.0 - 2026-12-30
 
 首个正式版（SemVer `0.1.0`）。
