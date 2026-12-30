@@ -15,6 +15,9 @@
 - **Linux / macOS 构建因 `undefined: desktop.EnsureConsoleForCLI` 失败**：`main.go` 在 CLI / 帮助 / 版本路径无条件调用 `desktop.EnsureConsoleForCLI()`，而该函数此前仅定义在 Windows 专用的 `console_windows.go`；在 `console_other.go` 补齐非 Windows 空实现并增加跨平台符号护栏测试，三端零 CGO 编译与 CI 门禁恢复通过。
 - **Windows CI 8.3 短路径触发收件目录清理误判与测试竞态**：`SafeResolve` / `scanInboxFiles` 将 `filepath.EvalSymlinks` 展开后的长路径与未展开的短路径（如 `RUNNER~1` vs `runneradmin`）直接比较，导致「symlink escapes shared root」误报及打开目录路径断言不一致；统一在 `isWithinRoot` 规范化两端路径，并让测试等待启动期清理 goroutine 完成后再准备样本文件，消除收件清理快照竞态。
 
+### 界面优化
+- **Landing 首页介绍配图按语言切换**：首屏右侧展示图由单一 `hero-showcase.png` 改为按当前语言（中 / 英 / 日）加载对应的界面截图（`assets/hero-showcase.png` / `hero-showcase-en.png` / `hero-showcase-ja.png`），切换语言后自动同步更新，`landing.config.json` 与 `site.config.js` 的 `assets.heroByLang` 保持同步。
+
 ## v0.1.0 - 2026-12-30
 
 首个正式版（SemVer `0.1.0`）。

@@ -33,6 +33,11 @@
   "assets": {
     "logo": "internal/share/web/logo.svg",
     "hero": "assets/readme/showcase.png",
+    "heroByLang": {
+      "zh-CN": "assets/hero-showcase.png",
+      "en": "assets/hero-showcase-en.png",
+      "ja": "assets/hero-showcase-ja.png"
+    },
     "favicon": "internal/share/web/logo.svg"
   },
   "hero": {

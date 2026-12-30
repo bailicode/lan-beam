@@ -34,6 +34,11 @@ export const SITE = {
   "assets": {
     "logo": "./assets/logo-logo.svg",
     "hero": "./assets/hero-showcase.png",
+    "heroByLang": {
+      "zh-CN": "./assets/hero-showcase.png",
+      "en": "./assets/hero-showcase-en.png",
+      "ja": "./assets/hero-showcase-ja.png"
+    },
     "favicon": "./assets/favicon-logo.svg"
   },
   "hero": {

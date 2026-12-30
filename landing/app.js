@@ -194,8 +194,12 @@ function copyButton(text, label = '') {
   return el('button', { type: 'button', class: 'btn-sm', 'data-copy': text, 'data-copy-label': label, 'aria-label': t('copy') },
     [iconEl('copy'), label ? document.createTextNode(t(label)) : null]);
 }
+function heroAsset() {
+  return SITE.assets?.heroByLang?.[getLang()] || SITE.assets?.hero;
+}
 function heroFigure() {
-  if (SITE.assets?.hero) return el('figure', { class: 'hero-figure' }, [el('img', { src: SITE.assets.hero, alt: t(SITE.name || 'Hero'), width: '1440', fetchpriority: 'high' })]);
+  const src = heroAsset();
+  if (src) return el('figure', { class: 'hero-figure' }, [el('img', { src, alt: t(SITE.name || 'Hero'), width: '1080', height: '768', fetchpriority: 'high' })]);
   const mark = brandSvg();
   mark.setAttribute('class', 'fallback-mark');
   return el('figure', { class: 'hero-figure' }, [el('div', { class: 'hero-visual-fallback', 'aria-hidden': 'true' }, [mark])]);
@@ -218,7 +222,7 @@ function renderHero() {
     highlights.length ? el('ul', { class: 'hero-highlights', 'aria-label': t(SITE.name || 'Highlights') }, highlights) : null,
     el('div', { class: 'opening-actions' }, actions)
   ]);
-  const section = el('section', { id: 'opening', class: `opening${SITE.assets?.hero ? '' : ' opening--no-figure'}`, 'aria-labelledby': 'hero-title' }, [copy, heroFigure()]);
+  const section = el('section', { id: 'opening', class: `opening${heroAsset() ? '' : ' opening--no-figure'}`, 'aria-labelledby': 'hero-title' }, [copy, heroFigure()]);
   return section;
 }
 function renderQuickstart(sec) {
