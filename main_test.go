@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -820,6 +823,308 @@ func TestCIWorkflowsAvoidBlockingMacOSGate(t *testing.T) {
 	} {
 		if !strings.Contains(buildMacOS, needle) {
 			t.Errorf("release.yml build-macos missing %q", needle)
+		}
+	}
+
+	// macOS runner 长期抢不到资源时不得阻塞发版：publish 只依赖 Windows + Linux，
+	// macos-watchdog 在 10 分钟内仍排队则取消 run 跳过 macOS，attach-macos 仅在构建成功后补挂产物。
+	publish := jobBlock(release, "publish")
+	if !strings.Contains(publish, "needs: [prepare, build-windows, build-linux]") {
+		t.Error("release.yml publish must depend only on prepare, build-windows and build-linux")
+	}
+	if strings.Contains(publish, "build-macos") {
+		t.Error("release.yml publish must not depend on or reference build-macos")
+	}
+	attachMacOS := jobBlock(release, "attach-macos")
+	for _, needle := range []string{
+		"needs: [prepare, publish, build-macos]",
+		"needs.build-macos.result == 'success'",
+		`gh release upload "$TAG" dist/LanBeam-${VERSION}-darwin-*`,
+	} {
+		if !strings.Contains(attachMacOS, needle) {
+			t.Errorf("release.yml attach-macos missing %q", needle)
+		}
+	}
+	watchdog := jobBlock(release, "macos-watchdog")
+	for _, needle := range []string{
+		"needs: [prepare, gate]",
+		"MAX_WAIT_SECONDS: '600'",
+		"actions: write",
+		"actions/runs/${RUN_ID}/cancel",
+	} {
+		if !strings.Contains(watchdog, needle) {
+			t.Errorf("release.yml macos-watchdog missing %q", needle)
+		}
+	}
+}
+
+// Landing 顶部导航栏预算护栏：/baili-fix
+// 根因：日语导航标签比英文更长，旧版 header 在 1180px 容器内无法容纳标题 + 导航 + 工具区，
+// flex 溢出把右侧工具组（检索/语言/主题/GitHub/X）挤出容器并裁切，造成与 en 的偏移。
+// 本护栏按 site.config.js 各语言真实导航文案 + styles.css 当前尺寸做保守宽度估算，
+// 覆盖宽屏与 1024/1120/1199 三档压缩视口；一旦样式放宽或新增更长文案导致溢出即红灯。
+func TestLandingHeaderFitsAllLanguagesGuardrail(t *testing.T) {
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(data)
+	}
+
+	raw := strings.TrimSpace(read("landing/site.config.js"))
+	start := strings.Index(raw, "{")
+	end := strings.LastIndex(raw, "}")
+	if start < 0 || end <= start {
+		t.Fatal("landing/site.config.js: cannot locate SITE object")
+	}
+	var site struct {
+		Sections []struct {
+			NavLabel string `json:"navLabel"`
+			Title    string `json:"title"`
+		} `json:"sections"`
+		I18n      map[string]map[string]string `json:"i18n"`
+		Languages []string                     `json:"languages"`
+	}
+	if err := json.Unmarshal([]byte(raw[start:end+1]), &site); err != nil {
+		t.Fatalf("parse landing/site.config.js: %v", err)
+	}
+	if len(site.Sections) == 0 || len(site.Languages) == 0 {
+		t.Fatal("landing/site.config.js: missing sections or languages")
+	}
+
+	css := read(filepath.Join("landing", "styles.css"))
+
+	rule := func(src, selector string) map[string]string {
+		t.Helper()
+		re := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(selector) + `[ \t]*\{([^{}]*)\}`)
+		m := re.FindStringSubmatch(src)
+		if m == nil {
+			t.Fatalf("landing/styles.css: rule %q not found", selector)
+		}
+		out := map[string]string{}
+		for _, part := range strings.Split(m[1], ";") {
+			kv := strings.SplitN(part, ":", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			out[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
+		}
+		return out
+	}
+	mediaBlock := func(maxWidth int) string {
+		t.Helper()
+		needle := "@media (max-width: " + strconv.Itoa(maxWidth) + "px)"
+		idx := strings.Index(css, needle)
+		if idx < 0 {
+			t.Fatalf("landing/styles.css: missing %s block", needle)
+		}
+		open := strings.Index(css[idx:], "{")
+		if open < 0 {
+			t.Fatalf("landing/styles.css: %s block missing opening brace", needle)
+		}
+		open += idx
+		depth := 0
+		for i := open; i < len(css); i++ {
+			switch css[i] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					return css[open+1 : i]
+				}
+			}
+		}
+		t.Fatalf("landing/styles.css: %s block unterminated", needle)
+		return ""
+	}
+	px := func(v string) float64 {
+		t.Helper()
+		n, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "px"), 64)
+		if err != nil {
+			t.Fatalf("parse px %q: %v", v, err)
+		}
+		return n
+	}
+	remPx := func(v string) float64 {
+		t.Helper()
+		v = strings.TrimSpace(v)
+		if strings.HasSuffix(v, "rem") {
+			n, err := strconv.ParseFloat(strings.TrimSuffix(v, "rem"), 64)
+			if err != nil {
+				t.Fatalf("parse rem %q: %v", v, err)
+			}
+			return n * 16
+		}
+		return px(v)
+	}
+	padX := func(v string) float64 {
+		t.Helper()
+		fields := strings.Fields(strings.TrimSpace(v))
+		switch len(fields) {
+		case 1:
+			if fields[0] == "0" {
+				return 0
+			}
+			return 2 * px(fields[0])
+		case 2:
+			return 2 * px(fields[1])
+		case 4:
+			return px(fields[1]) + px(fields[3])
+		default:
+			t.Fatalf("unsupported padding shorthand %q", v)
+			return 0
+		}
+	}
+	// 保守字宽模型（em）：CJK/假名/全角按 1em，大写 0.72em，小写 0.56em，数字 0.6em，
+	// 空格 0.3em，其余符号 0.7em。相对 Chrome 实测分别高估约 4%（日文）与 14%（英文）。
+	textPx := func(text string, fontSize float64) float64 {
+		var em float64
+		for _, r := range text {
+			switch {
+			case r >= 0x2E80:
+				em += 1.0
+			case r == ' ':
+				em += 0.3
+			case r >= 'A' && r <= 'Z':
+				em += 0.72
+			case r >= 'a' && r <= 'z':
+				em += 0.56
+			case r >= '0' && r <= '9':
+				em += 0.6
+			default:
+				em += 0.7
+			}
+		}
+		return em * fontSize
+	}
+
+	innerBase := rule(css, ".header-inner")
+	navBase := rule(css, ".site-nav")
+	navLinkBase := rule(css, ".site-nav a")
+	toolsBase := rule(css, ".header-tools")
+	searchBase := rule(css, ".header-search")
+	langBase := rule(css, ".lang-cycle")
+	brandBase := rule(css, ".brand")
+	langCurrent := rule(css, ".lang-current")
+	brandW := 28 + px(brandBase["gap"]) + textPx("LanBeam", remPx(brandBase["font-size"]))
+	if brandW < 112 {
+		brandW = 112
+	}
+	const iconBtn = 36.0
+	langFontPx := remPx(langCurrent["font-size"])
+
+	type headerMetrics struct {
+		navFont, navPadX, navGap    float64
+		toolsGap, searchW, langPadX float64
+		innerGap                    float64
+	}
+	measure := func(labels []string, m headerMetrics) float64 {
+		navW := 0.0
+		for _, label := range labels {
+			navW += textPx(label, m.navFont)
+		}
+		navW += float64(len(labels))*m.navPadX + float64(len(labels)-1)*m.navGap
+		langW := m.langPadX + 2 + 16 + px(langBase["gap"]) + textPx("EN", langFontPx)
+		toolsW := m.searchW + langW + 3*iconBtn + 4*m.toolsGap
+		return brandW + navW + toolsW + 2*m.innerGap
+	}
+	contentWidth := func(viewportW float64) float64 {
+		bodyW := viewportW - 17 // 保守扣除 Windows/Linux 经典滚动条
+		innerW := bodyW
+		if innerW > 1180 {
+			innerW = 1180
+		}
+		gut := 0.04 * viewportW
+		if gut < 18 {
+			gut = 18
+		}
+		if gut > 56 {
+			gut = 56
+		}
+		return innerW - 2*gut
+	}
+
+	compact := mediaBlock(1199)
+	iconOnly := mediaBlock(1119)
+	collapse := mediaBlock(1023)
+
+	for _, needle := range []string{".site-nav", ".desktop-only", "display: none", ".menu-toggle", "display: inline-flex"} {
+		if !strings.Contains(collapse, needle) {
+			t.Errorf("styles.css max-width:1023px collapse block must contain %q", needle)
+		}
+	}
+	for _, needle := range []string{".header-search-label", ".header-search .kbd", "width: 36px"} {
+		if !strings.Contains(iconOnly, needle) {
+			t.Errorf("styles.css max-width:1119px search-collapse block must contain %q", needle)
+		}
+	}
+	if !strings.Contains(compact, ".header-search .kbd") {
+		t.Error("styles.css max-width:1199px compact block must hide the search kbd hint")
+	}
+
+	baseMetrics := headerMetrics{
+		navFont:  remPx(navLinkBase["font-size"]),
+		navPadX:  padX(navLinkBase["padding"]),
+		navGap:   px(navBase["gap"]),
+		toolsGap: px(toolsBase["gap"]),
+		searchW:  px(searchBase["width"]),
+		langPadX: padX(langBase["padding"]),
+		innerGap: px(innerBase["gap"]),
+	}
+	compactNavLink := rule(compact, ".site-nav a")
+	compactNav := rule(compact, ".site-nav")
+	compactTools := rule(compact, ".header-tools")
+	compactSearch := rule(compact, ".header-search")
+	compactLang := rule(compact, ".lang-cycle")
+	compactInner := rule(compact, ".header-inner")
+	compactMetrics := headerMetrics{
+		navFont:  remPx(compactNavLink["font-size"]),
+		navPadX:  padX(compactNavLink["padding"]),
+		navGap:   px(compactNav["gap"]),
+		toolsGap: px(compactTools["gap"]),
+		searchW:  px(compactSearch["width"]),
+		langPadX: padX(compactLang["padding"]),
+		innerGap: px(compactInner["gap"]),
+	}
+	iconMetrics := compactMetrics
+	iconMetrics.searchW = px(rule(iconOnly, ".header-search")["width"])
+
+	const minGutter = 16.0 // 导航栏左右与品牌/工具之间至少各留 8px
+	scenarios := []struct {
+		name      string
+		metrics   headerMetrics
+		viewportW float64
+	}{
+		{"wide", baseMetrics, 1920},
+		{"compact-1199", compactMetrics, 1199},
+		{"compact-1120", compactMetrics, 1120},
+		{"compact-icon-1024", iconMetrics, 1024},
+	}
+	for _, lang := range site.Languages {
+		labels := make([]string, 0, len(site.Sections))
+		for _, sec := range site.Sections {
+			src := sec.NavLabel
+			if src == "" {
+				src = sec.Title
+			}
+			label := src
+			if lang != "zh-CN" {
+				if translated, ok := site.I18n[lang][src]; ok && strings.TrimSpace(translated) != "" {
+					label = translated
+				}
+			}
+			labels = append(labels, label)
+		}
+		for _, sc := range scenarios {
+			need := measure(labels, sc.metrics) + minGutter
+			avail := contentWidth(sc.viewportW)
+			if need > avail {
+				t.Errorf("lang %s @ %s: header needs %.1fpx but container content is %.1fpx (labels=%q)",
+					lang, sc.name, need, avail, strings.Join(labels, " | "))
+			}
 		}
 	}
 }

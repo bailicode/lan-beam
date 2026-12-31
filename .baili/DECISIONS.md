@@ -520,3 +520,12 @@
 - **修复边界**：`ci.yml` 与 `release.yml` 的 `gate` 矩阵统一为 `os: [ubuntu-latest, windows-latest]`，并移除 `ci.yml` 的 `macos_runner` 输入；`release.yml` 的 `build-macos`（DMG + 便携 ZIP 打包）保留，继续通过 `macos_runner` 输入在 `macos-15-intel` / `macos-26-intel` / `macos-15` / `macos-latest` 间切换；darwin 覆盖由 Linux 侧 6 目标交叉 `go vet`（含 `darwin/amd64`、`darwin/arm64`）与 `scripts/build.sh all` 交叉编译 + `file` 架构断言承担。
 - **新增永久护栏**：`main_test.go` 新增 `TestCIWorkflowsAvoidBlockingMacOSGate`——静态锁定 `ci.yml` 不得出现 `macos-` 或 `inputs.macos_runner`、必须保留 `os: [ubuntu-latest, windows-latest]` 与 darwin 交叉 vet/架构断言；锁定 `release.yml` 的 `gate` 任务不含 `macos`，`build-macos` 保留 `macos_runner` 覆盖入口与 `scripts/release/package-macos.sh` 打包脚本，纳入 `scripts/check` 全量门禁。
 - **Proof**：`scripts/check.ps1` 全绿（0 error / 0 warning）；GitHub Actions run `52729206581`（`ccbdbcd`）三任务全部 success；run `52726241510` job `163184176588` 的失败注解作为根因证据。
+
+### [2026-12-30] 永久护栏：Landing 顶部导航栏日语相对英文右移与裁切（/baili-fix）
+- **现象**：`https://lanbeam.pages.dev/?lang=en` 切换 `?lang=ja` 后顶部导航栏整体向右偏移，右侧工具组（检索、语言、主题、GitHub、X）超出页面内容右边界，窄视口下被视口裁切。
+- **根因**：`.header-inner` 最大可用内容宽度为 `1180 - 2×56 = 1068px`，`justify-content: space-between` 下品牌与工具组为 `flex-shrink: 0`，导航项 `white-space: nowrap` 无法收缩；日语五个导航标签比英文宽约 89px，整行固有宽度约 `1139px`，超出容器约 `71px`，flex 溢出把工具栏推到容器右侧之外（宽屏也溢出，`body { overflow-x: clip }` 直接裁切）；英文固有宽度 `1054px` 也仅有约 14px 余量，在 ≈1120px 以下同样溢出，且原 `900px` 折叠断点过低。
+- **修复边界**（`landing/styles.css`）：
+  - 宽屏基线收紧：`header-inner` 间距 `16→12px`、导航项 `padding 12→10px` / `font-size 0.94→0.9rem`、导航间距 `6→4px`、工具区间距 `8→6px`、检索框宽 `190→140px`、语言按钮内边距 `10→8px`、导航下划线同步 `10px` 内缩。
+  - 新增 `@media (max-width: 1199px)` 紧凑档（导航字号 `0.86rem`、内边距 `8px`、检索框 `124px` 并隐藏 `Ctrl+K` 提示）；`@media (max-width: 1119px)` 检索框折叠为 `36px` 纯图标按钮（保留 `aria-label`/`title` 与 `Ctrl+K` 快捷键）；导航折叠断点由 `900px` 上调至 `1023px` 显示汉堡菜单抽屉，保证 ≥1024px 才展示桌面导航。
+- **新增永久护栏**：`main_test.go` `TestLandingHeaderFitsAllLanguagesGuardrail` —— 解析 `landing/site.config.js` 三语真实导航文案与 `landing/styles.css` 各断点尺寸，按保守字宽模型对 wide / 1199 / 1120 / 1024 四档视口计算「品牌 + 导航 + 工具区」宽度预算并断言不溢出，同时锁定三档断点块与汉堡折叠规则；修前 CSS 必挂、修后必过。
+- **Proof**：`scripts/check.ps1` 全绿；Chrome CDP 实测 `ja/en/zh-CN` 在 1440/1280/1199/1120/1080/1024/1023/768/320 全部 `OVERFLOW_CONTENT=0`、右缘与内容右边界像素对齐（修复前 ja 1440 溢出 70.9px、1080 视口溢出并裁切 X 按钮）；证明截图 `C:/Users/htop/AppData/Local/Temp/lanbeam-landing-fix/proof-after-{en,ja}-1440.png`、`proof-after-ja-1080.png`；`CHANGELOG.md` `[Unreleased] → 问题修复` 已同步。

@@ -3,10 +3,14 @@ name: Build and Release
 # 全平台多架构自动化构建与发布：
 #   - 双端门禁（gofmt / go vet / 前端与红线护栏 / go test；macOS runner 不可用时暂不设 macOS 门禁）
 #   - Windows (windows-latest)：NSIS 安装包 + 便携 ZIP（x64 + arm64）
-#   - macOS   (macos-latest)：DMG + 便携 ZIP（x64 + arm64）
 #   - Linux   (ubuntu-latest)：deb + rpm + 便携 tar.gz（x64 + arm64）
-#   - push v* 标签：构建全 14 份产物并发布 GitHub Release；workflow_dispatch 支持指定版本并默认草稿
-#   - 发布前校验 14 份产物齐全非空并逐一验证 SHA256SUMS.txt
+#   - macOS   (macos_runner 可覆盖)：DMG + 便携 ZIP（x64 + arm64）
+#   - push v* 标签发布 GitHub Release；workflow_dispatch 支持指定版本并默认草稿
+#   - macOS runner 抢不到资源策略：publish 不再依赖 build-macos，gate 完成后 Windows + Linux
+#     共 10 份产物先发布；macos-watchdog 从 gate 完成起计时 10 分钟，macOS runner 仍排队且其余
+#     job 已完成时取消本次 run（整条跳过 macOS）；若 macOS 在 10 分钟内分配到 runner 并构建成功，
+#     attach-macos 会将 4 份 macOS 产物补挂到同一 Release 并刷新 SHA256SUMS.txt 与说明
+#   - 发布前校验 10 份必选产物齐全非空并逐一验证 SHA256SUMS.txt
 
 on:
   push:
@@ -215,7 +219,7 @@ jobs:
           retention-days: 5
 
   publish:
-    needs: [prepare, build-windows, build-macos, build-linux]
+    needs: [prepare, build-windows, build-linux]
     name: Create Release
     runs-on: ubuntu-latest
     permissions:
@@ -235,19 +239,15 @@ jobs:
           pattern: release-*
           merge-multiple: true
 
-      - name: Verify all 14 expected release packages exist
+      - name: Verify required release packages exist
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          EXPECTED=(
+          REQUIRED=(
             "LanBeam-${VERSION}-windows-x64-Setup.exe"
             "LanBeam-${VERSION}-windows-arm64-Setup.exe"
             "LanBeam-${VERSION}-windows-x64-Portable.zip"
             "LanBeam-${VERSION}-windows-arm64-Portable.zip"
-            "LanBeam-${VERSION}-darwin-x64.dmg"
-            "LanBeam-${VERSION}-darwin-arm64.dmg"
-            "LanBeam-${VERSION}-darwin-x64-Portable.zip"
-            "LanBeam-${VERSION}-darwin-arm64-Portable.zip"
             "LanBeam-${VERSION}-linux-x64.deb"
             "LanBeam-${VERSION}-linux-arm64.deb"
             "LanBeam-${VERSION}-linux-x64.rpm"
@@ -255,12 +255,31 @@ jobs:
             "LanBeam-${VERSION}-linux-x64-Portable.tar.gz"
             "LanBeam-${VERSION}-linux-arm64-Portable.tar.gz"
           )
-          for f in "${EXPECTED[@]}"; do
+          MACOS_EXPECTED=(
+            "LanBeam-${VERSION}-darwin-x64.dmg"
+            "LanBeam-${VERSION}-darwin-arm64.dmg"
+            "LanBeam-${VERSION}-darwin-x64-Portable.zip"
+            "LanBeam-${VERSION}-darwin-arm64-Portable.zip"
+          )
+          for f in "${REQUIRED[@]}"; do
             if [[ ! -s "dist/${f}" ]]; then
               echo "Missing or empty release asset: dist/${f}" >&2
               exit 1
             fi
           done
+          macos_present=0
+          for f in "${MACOS_EXPECTED[@]}"; do
+            if [[ -s "dist/${f}" ]]; then
+              macos_present=$((macos_present + 1))
+            fi
+          done
+          if (( macos_present > 0 && macos_present < ${#MACOS_EXPECTED[@]} )); then
+            echo "Incomplete macOS asset set (${macos_present}/${#MACOS_EXPECTED[@]}) in dist" >&2
+            exit 1
+          fi
+          if (( macos_present == 0 )); then
+            echo "macOS assets not ready at publish time; releasing Windows + Linux packages now (attach-macos adds macOS assets later if the macOS build succeeds)."
+          fi
           ls -lh dist/
 
       - name: Generate Release notes and SHA256SUMS.txt
@@ -316,3 +335,140 @@ jobs:
             fi
             gh release create "$TAG" dist/* "${CREATE_ARGS[@]}"
           fi
+
+  attach-macos:
+    needs: [prepare, publish, build-macos]
+    name: Attach macOS packages to release
+    if: needs.build-macos.result == 'success' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-macos-${{ github.sha }}
+          path: dist
+
+      - name: Download published Windows and Linux assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          for i in $(seq 1 30); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 10
+          done
+          gh release download "$TAG" --dir dist --clobber
+
+      - name: Regenerate Release notes and SHA256SUMS.txt with macOS packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          go run ./cmd/release-helper notes \
+            --dir dist \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "$REPO" \
+            --intro packaging/release-intro.md \
+            --changelog CHANGELOG.md \
+            --out-body release-notes.md \
+            --out-sums dist/SHA256SUMS.txt
+          test -s release-notes.md
+          test -s dist/SHA256SUMS.txt
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload macOS packages and refresh Release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          gh release upload "$TAG" dist/LanBeam-${VERSION}-darwin-* dist/SHA256SUMS.txt --clobber
+          gh release edit "$TAG" --notes-file release-notes.md
+
+  macos-watchdog:
+    needs: [prepare, gate]
+    name: macOS runner watchdog
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      MAX_WAIT_SECONDS: '600'
+      POLL_SECONDS: '15'
+    steps:
+      - name: Skip macOS when no runner is assigned within 10 minutes
+        run: |
+          set -uo pipefail
+          MACOS_JOB_NAME="macOS packages (x64 + arm64)"
+          WATCHDOG_JOB_NAME="macOS runner watchdog"
+
+          jobs_json() {
+            gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100"
+          }
+          macos_status() {
+            jobs_json | jq -r --arg name "$MACOS_JOB_NAME" \
+              '[.jobs[] | select(.name == $name)][0].status // "missing"'
+          }
+
+          deadline=$(( $(date +%s) + MAX_WAIT_SECONDS ))
+          while true; do
+            now=$(date +%s)
+            status="$(macos_status 2>/dev/null)" || status="error"
+            case "$status" in
+              ''|error)
+                ;;
+              missing)
+                if (( now >= deadline )); then
+                  echo "::notice::No macOS job found in run ${RUN_ID}; watchdog exiting."
+                  exit 0
+                fi
+                ;;
+              queued|waiting|pending|requested)
+                echo "build-macos still ${status}; $(( deadline - now ))s left before skipping macOS."
+                if (( now >= deadline )); then
+                  hard_deadline=$(( now + 1200 ))
+                  while true; do
+                    pending="$(jobs_json | jq -r --arg mac "$MACOS_JOB_NAME" --arg wd "$WATCHDOG_JOB_NAME" \
+                      '[.jobs[] | select(.name != $mac and .name != $wd and .status != "completed")] | length' 2>/dev/null)" || pending=""
+                    if [[ "$pending" == "0" ]] || (( $(date +%s) >= hard_deadline )); then
+                      break
+                    fi
+                    echo "Waiting for ${pending} other job(s) to finish before skipping macOS..."
+                    sleep 15
+                  done
+                  status="$(macos_status 2>/dev/null)" || status="error"
+                  case "$status" in
+                    queued|waiting|pending|requested)
+                      gh api -X POST "repos/${GH_REPO}/actions/runs/${RUN_ID}/cancel" >/dev/null
+                      echo "::notice::macOS runner was not assigned within ${MAX_WAIT_SECONDS}s; skipped macOS build. Release ships Windows + Linux packages."
+                      exit 0
+                      ;;
+                    *)
+                      echo "macOS runner assigned right before the skip deadline (status=${status}); leaving build-macos running."
+                      exit 0
+                      ;;
+                  esac
+                fi
+                ;;
+              *)
+                echo "macOS runner acquired (status=${status}); leaving build-macos running."
+                exit 0
+                ;;
+            esac
+            sleep "$POLL_SECONDS"
+          done
